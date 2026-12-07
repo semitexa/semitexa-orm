@@ -5,6 +5,20 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- The `database` queue transport renews a message's lease while its job runs. Before, a
+  job longer than the lease (300 s) was claimed by a second consumer and ran twice. In a
+  coroutine a timer renews it; in `queue:work` a `SIGALRM` does (needs pcntl), so a
+  `sleep()` in a job longer than a third of the lease can return early.
+- A job that finishes or fails after its lease was lost is now logged as a warning
+  (channel `orm`) with the queue, the message id and how long it ran.
+
+### Added
+- `QUEUE_LEASE_SECONDS` (default 300): how long a claim of the `database` queue
+  transport holds without a renewal, and so how soon a dead worker's job is retried.
+
 ## 2026.11.25.1338 — 2026-11-25
 
 ### Deprecated

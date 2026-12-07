@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Orm\Application\Service\Queue;
 
 use Semitexa\Core\Environment;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Queue\DeadLetter;
 use Semitexa\Core\Queue\DelayedQueueTransportInterface;
 use Semitexa\Core\Queue\QueueInspectorInterface;
@@ -20,7 +21,9 @@ use Semitexa\Orm\OrmManager;
  * claim-lease pattern proven by media claimNext, generalized: any package
  * queue (media:work, events) runs without NATS. At-least-once delivery: a
  * crashed consumer's lease expires and the message is re-claimed; a message
- * that keeps failing parks as status='failed' after max_attempts.
+ * that keeps failing parks as status='failed' after max_attempts. While its
+ * callback runs, a message's lease is renewed (LeaseRenewal), so a job longer
+ * than the lease is not taken by a second consumer.
  *
  * The adapter is resolved lazily per call so constructing the transport (e.g.
  * during registry initialization) never touches the database.
@@ -30,7 +33,7 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
     private bool $running = true;
 
     private const DEFAULT_MAX_ATTEMPTS = 5;
-    private const LEASE_SECONDS = 300;
+    private const DEFAULT_LEASE_SECONDS = 300;
     private const IDLE_SLEEP_SECONDS = 1.0;
     /** Rows a claim tries before it gives up for this pass: others may take the first. */
     private const CLAIM_CANDIDATES = 5;
@@ -47,6 +50,8 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
     private ?DatabaseAdapterInterface $adapter = null;
 
     private ?OrmManager $orm = null;
+
+    private ?OrmManager $renewalOrm = null;
 
     private string $consumerId = '';
 
@@ -172,14 +177,50 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
 
         $message = Row::of($claimed);
 
+        $id = $message->string('id');
+        $startedAt = microtime(true);
+        // Said once, by whoever finds the loss first: the renewal while the
+        // callback still runs (it may never return), else the guarded ack or
+        // nack that changed nothing.
+        $renewal = new LeaseRenewal(
+            fn (): bool => $this->renewLease($id),
+            $this->leaseSeconds() / 3,
+            fn () => $this->warnLeaseLost($queue, $id, $startedAt, 'renewal'),
+        );
         try {
-            $callback($message->string('payload'));
-            $this->ack($message->string('id'));
+            $renewal->start();
+            try {
+                $callback($message->string('payload'));
+            } finally {
+                $renewal->stop();
+            }
+            $settled = $this->ack($id);
         } catch (\Throwable $e) {
-            $this->nack($claimed, $e);
+            $settled = $this->nack($claimed, $e);
+        }
+        if ($settled === 0 && !$renewal->lost()) {
+            $this->warnLeaseLost($queue, $id, $startedAt, 'settlement');
         }
 
         return true;
+    }
+
+    /** @param 'renewal'|'settlement' $foundBy */
+    private function warnLeaseLost(string $queue, string $id, float $startedAt, string $foundBy): void
+    {
+        StaticLoggerBridge::warning('orm', sprintf(
+            'Queue "%s": message %s lost its lease while its callback ran (%.1f s): another consumer may have run it too.',
+            $queue,
+            $id,
+            microtime(true) - $startedAt,
+        ), [
+            'queue' => $queue,
+            'message_id' => $id,
+            'ran_seconds' => round(microtime(true) - $startedAt, 3),
+            'lease_seconds' => $this->leaseSeconds(),
+            'found_by' => $foundBy,
+            'renewal_saw_the_loss' => $foundBy === 'renewal',
+        ]);
     }
 
     /**
@@ -196,7 +237,7 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
                 "UPDATE queue_messages
                  SET status = 'processing',
                      lease_owner = :owner,
-                     lease_expires_at = " . $this->sqlNow(self::LEASE_SECONDS) . ",
+                     lease_expires_at = " . $this->sqlNow($this->leaseSeconds()) . ",
                      attempt_count = attempt_count + 1
                  WHERE id = UNHEX(:id)
                    AND ((status = 'queued' AND queued_at <= {$now}) OR (status = 'processing' AND lease_expires_at < {$now}))
@@ -282,19 +323,76 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
      * row failed meanwhile because its lease ran out on the last attempt is
      * this job, which did finish: it goes, rather than stay a dead letter
      * that a retry would run a second time.
+     *
+     * @return int rows changed: 0 when the lease was lost
      */
-    private function ack(string $id): void
+    private function ack(string $id): int
     {
-        $this->adapter()->execute(
+        return $this->adapter()->execute(
             "DELETE FROM queue_messages WHERE id = UNHEX(:id) AND (lease_owner = :owner OR (status = 'failed' AND lease_owner IS NULL))",
             ['id' => $id, 'owner' => $this->consumerId()],
-        );
+        )->rowCount;
+    }
+
+    /**
+     * One renewal: the lease starts over from the database's now, only while
+     * this consumer still holds it.
+     *
+     * @return bool false when another consumer took the message
+     */
+    private function renewLease(string $id): bool
+    {
+        $db = $this->renewalAdapter();
+        $params = ['id' => $id, 'owner' => $this->consumerId()];
+        $renewed = $db->execute(
+            'UPDATE queue_messages SET lease_expires_at = ' . $this->sqlNow($this->leaseSeconds()) . "
+             WHERE id = UNHEX(:id) AND lease_owner = :owner AND status = 'processing'",
+            $params,
+        )->rowCount;
+
+        // MySQL counts changed rows, not matched ones: two renewals within
+        // one second write the same time, which is not a lost lease.
+        return $renewed > 0 || $db->execute(
+            "SELECT 1 AS held FROM queue_messages WHERE id = UNHEX(:id) AND lease_owner = :owner AND status = 'processing'",
+            $params,
+        )->rows !== [];
+    }
+
+    /**
+     * In a coroutine the pool hands each renewal a connection of its own. The
+     * CLI worker has one connection, and its SIGALRM handler runs between two
+     * lines of the job: on that connection the renewal would join a
+     * transaction the job has open (its row lock held, and every claim of the
+     * queue waiting, until the job commits; gone if it rolls back). So there
+     * the renewals get a manager, and a connection, of their own, opened on
+     * the first one. SQLite stays on its single connection: an in-memory
+     * database exists on no other, and a file has one writer anyway.
+     */
+    private function renewalAdapter(): DatabaseAdapterInterface
+    {
+        $inCoroutine = class_exists(\Swoole\Coroutine::class, false) && \Swoole\Coroutine::getCid() > 0;
+        if ($inCoroutine || !DialectResolver::forDriver($this->driver ??= $this->orm()->getDriver())->usesConnectionPool()) {
+            return $this->adapter();
+        }
+
+        return ($this->renewalOrm ??= new OrmManager())->getAdapter();
+    }
+
+    /** QUEUE_LEASE_SECONDS (300): how long a claim holds before a renewal, or another consumer, is due. */
+    private function leaseSeconds(): int
+    {
+        // A whole positive number of seconds, or the default: '1s' or '1.5'
+        // cast to 1 and made every lease a second long (CodeRabbit).
+        $raw = trim((string) Environment::getEnvValue('QUEUE_LEASE_SECONDS', (string) self::DEFAULT_LEASE_SECONDS));
+
+        return preg_match('/^[1-9][0-9]{0,8}$/', $raw) === 1 ? (int) $raw : self::DEFAULT_LEASE_SECONDS;
     }
 
     /**
      * @param array<string, mixed> $claimed
+     * @return int rows changed: 0 when the lease was lost
      */
-    private function nack(array $claimed, \Throwable $e): void
+    private function nack(array $claimed, \Throwable $e): int
     {
         $message = Row::of($claimed);
         $exhausted = $message->int('attempt_count') >= $message->int('max_attempts');
@@ -304,10 +402,10 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
         // attempt within a second. 5 s, 10 s, 20 s…, at most the lease. A
         // failed row keeps its queued_at: a dead letter dated in the future
         // read as one not yet due.
-        $retryIn = $exhausted ? null : min(self::LEASE_SECONDS, 5 * (2 ** min(10, $attempt - 1)));
+        $retryIn = $exhausted ? null : min($this->leaseSeconds(), 5 * (2 ** min(10, $attempt - 1)));
         // Only while this consumer still holds the lease: a consumer that ran
         // past it set back to queued a row another consumer was working on.
-        $this->adapter()->execute(
+        return $this->adapter()->execute(
             'UPDATE queue_messages
              SET status = :status, lease_owner = NULL, lease_expires_at = NULL, last_error = :last_error, queued_at = ' . ($retryIn === null ? 'queued_at' : $this->sqlNow($retryIn)) . '
              WHERE id = UNHEX(:id) AND (lease_owner = :owner OR (:exhausted_too = 1 AND status = \'failed\' AND lease_owner IS NULL))',
@@ -322,7 +420,7 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
                 'last_error' => substr($e::class . ': ' . $e->getMessage(), 0, 512),
                 'id' => $message->string('id'),
             ],
-        );
+        )->rowCount;
     }
 
     public function depth(string $queue): int
