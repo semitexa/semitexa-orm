@@ -19,18 +19,22 @@ trait WhereTrait
     public function where(string $column, string $operator, mixed $value): static
     {
         $this->assertValidOperator($operator);
+        // Checked before the condition is staged: a caller that catches the
+        // refusal keeps a builder with no half-added predicate.
+        $value = self::oneValue($column, $value);
         $paramName = $this->nextParam($column);
         $this->wheres[] = WhereCondition::compare('AND', $column, strtoupper($operator), $paramName);
-        $this->params[$paramName] = self::oneValue($column, $value);
+        $this->params[$paramName] = $value;
         return $this;
     }
 
     public function orWhere(string $column, string $operator, mixed $value): static
     {
         $this->assertValidOperator($operator);
+        $value = self::oneValue($column, $value);
         $paramName = $this->nextParam($column);
         $this->wheres[] = WhereCondition::compare('OR', $column, strtoupper($operator), $paramName);
-        $this->params[$paramName] = self::oneValue($column, $value);
+        $this->params[$paramName] = $value;
         return $this;
     }
 

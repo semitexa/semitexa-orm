@@ -59,6 +59,19 @@ final class WhereArrayValueTest extends TestCase
     }
 
     #[Test]
+    public function a_refused_value_leaves_the_builder_as_it_was(): void
+    {
+        $query = new DeleteQuery('widget', $this->adapter);
+        try {
+            $query->where('id', '!=', [1, 2]);
+        } catch (\InvalidArgumentException) {
+        }
+
+        self::assertSame(1, $query->whereIn('id', [1])->executeWhere());
+        self::assertSame(2, $this->widgetRows());
+    }
+
+    #[Test]
     public function an_update_with_an_array_value_is_refused(): void
     {
         $this->expectException(\InvalidArgumentException::class);
@@ -90,7 +103,7 @@ final class WhereArrayValueTest extends TestCase
         $query = self::query(WhereJsonProbeResource::class)
             ->where(ColumnRef::for(WhereJsonProbeResource::class, 'tags'), Operator::Equals, ['a' => 1]);
 
-        self::assertContains('{"a":1}', $query->deletion()['params']);
+        self::assertSame(['w0' => '{"a":1}'], $query->deletion()['params']);
     }
 
     private function widgetRows(): int
