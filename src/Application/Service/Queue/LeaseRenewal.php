@@ -37,6 +37,7 @@ final class LeaseRenewal
     private bool $lost = false;
     private bool $active = false;
     private bool $failureLogged = false;
+    private bool $ticking = false;
     private ?int $timerId = null;
 
     private bool $onSignals = false;
@@ -136,9 +137,12 @@ final class LeaseRenewal
 
     private function tick(): void
     {
-        if (!$this->active || $this->lost) {
+        // One renewal at a time: a slow one that a coroutine timer's next tick
+        // overtook would find the same loss and report it twice (CodeRabbit).
+        if (!$this->active || $this->lost || $this->ticking) {
             return;
         }
+        $this->ticking = true;
         try {
             if (!($this->renew)()) {
                 // Stopped while the renewal ran (a coroutine tick that
@@ -165,6 +169,8 @@ final class LeaseRenewal
                     'exception' => $e::class,
                 ]);
             }
+        } finally {
+            $this->ticking = false;
         }
     }
 }

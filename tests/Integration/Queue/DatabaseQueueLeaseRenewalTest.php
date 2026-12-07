@@ -129,11 +129,11 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
     public function a_job_longer_than_its_lease_keeps_it_in_the_cli_worker_and_runs_once(): void
     {
         self::assertSame(-1, \Swoole\Coroutine::getCid(), 'outside any coroutine, as queue:work runs');
+        $this->transport->publish('jobs', 'slow');  // before the alarm is taken: a throw here leaves it as found
         $handlerBefore = pcntl_signal_get_handler(SIGALRM);
         $asyncBefore = pcntl_async_signals();
         $alarmBefore = pcntl_alarm(0);
         $alarmTakenAt = microtime(true);
-        $this->transport->publish('jobs', 'slow');
         $runs = 0;
         $stolen = false;
 
@@ -171,13 +171,13 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
     #[Test]
     public function the_cli_renewal_gives_back_the_alarm_and_the_handler_of_its_caller(): void
     {
+        $this->transport->publish('jobs', 'quick');  // before the alarm is taken: a throw here leaves it as found
         $handlerBefore = pcntl_signal_get_handler(SIGALRM);
         $asyncBefore = pcntl_async_signals();
         $alarmBefore = pcntl_alarm(0);
         $alarmTakenAt = microtime(true);
         $callers = static function (): void {
         };
-        $this->transport->publish('jobs', 'quick');
 
         try {
             pcntl_signal(SIGALRM, $callers);
@@ -262,6 +262,38 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
         self::assertSame('renewal', $this->warnings[0]['context']['found_by'] ?? null);
         self::assertTrue($this->warnings[0]['context']['renewal_saw_the_loss'] ?? null, 'the renewal remembered the loss');
         self::assertStringContainsString('lost its lease', $this->warnings[0]['message']);
+    }
+
+    #[Test]
+    public function two_renewals_in_flight_that_both_find_the_loss_report_it_once(): void
+    {
+        // CodeRabbit, orm#128: a slow renewal overtaken by the timer's next
+        // tick; both would find the lease gone and both would report it.
+        $reported = 0;
+        $calls = 0;
+        $renewal = new LeaseRenewal(
+            static function () use (&$calls): bool {
+                $calls++;
+                \Swoole\Coroutine::sleep(0.05);
+
+                return false;
+            },
+            60.0,
+            static function () use (&$reported): void {
+                $reported++;
+            },
+        );
+        (new \ReflectionProperty(LeaseRenewal::class, 'active'))->setValue($renewal, true);
+        $tick = new \ReflectionMethod(LeaseRenewal::class, 'tick');
+
+        \Swoole\Coroutine\run(static function () use ($tick, $renewal): void {
+            \Swoole\Coroutine::create(static fn () => $tick->invoke($renewal));
+            \Swoole\Coroutine::create(static fn () => $tick->invoke($renewal));
+        });
+
+        self::assertTrue($renewal->lost());
+        self::assertSame(1, $calls, 'the second tick did not start while the first ran');
+        self::assertSame(1, $reported);
     }
 
     #[Test]
