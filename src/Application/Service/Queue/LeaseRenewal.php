@@ -141,6 +141,12 @@ final class LeaseRenewal
         }
         try {
             if (!($this->renew)()) {
+                // Stopped while the renewal ran (a coroutine tick that
+                // outlived stop()): the ack may have deleted the row under it.
+                // Not a loss to report; the settlement says if one happened.
+                if (!$this->active) {
+                    return;
+                }
                 $this->lost = true;
                 if ($this->timerId !== null) {
                     \Swoole\Timer::clear($this->timerId);

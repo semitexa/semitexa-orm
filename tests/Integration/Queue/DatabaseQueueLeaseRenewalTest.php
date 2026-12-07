@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Orm\Application\Service\Queue\DatabaseQueueTransport;
+use Semitexa\Orm\Application\Service\Queue\LeaseRenewal;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
 
@@ -261,6 +262,42 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
         self::assertSame('renewal', $this->warnings[0]['context']['found_by'] ?? null);
         self::assertTrue($this->warnings[0]['context']['renewal_saw_the_loss'] ?? null, 'the renewal remembered the loss');
         self::assertStringContainsString('lost its lease', $this->warnings[0]['message']);
+    }
+
+    #[Test]
+    public function a_renewal_that_returns_after_stop_reports_no_loss(): void
+    {
+        // CodeRabbit, orm#128: a coroutine tick that outlived stop() met the
+        // row its job's ack had just deleted, and reported a lease loss.
+        $reported = 0;
+        $renewal = null;
+        $renewal = new LeaseRenewal(
+            static function () use (&$renewal): bool {
+                $renewal?->stop();
+
+                return false;
+            },
+            60.0,
+            static function () use (&$reported): void {
+                $reported++;
+            },
+        );
+        (new \ReflectionProperty(LeaseRenewal::class, 'active'))->setValue($renewal, true);
+        $tick = new \ReflectionMethod(LeaseRenewal::class, 'tick');
+        $tick->invoke($renewal);
+
+        self::assertSame(0, $reported);
+        self::assertFalse($renewal->lost());
+
+        // And while still active, the same answer is a loss, reported once.
+        $active = new LeaseRenewal(static fn (): bool => false, 60.0, static function () use (&$reported): void {
+            $reported++;
+        });
+        (new \ReflectionProperty(LeaseRenewal::class, 'active'))->setValue($active, true);
+        $tick->invoke($active);
+        $tick->invoke($active);
+        self::assertTrue($active->lost());
+        self::assertSame(1, $reported);
     }
 
     #[Test]
