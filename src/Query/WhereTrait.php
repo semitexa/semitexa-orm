@@ -156,6 +156,23 @@ trait WhereTrait
         }
     }
 
+    /**
+     * Refuse a write whose WHERE matches every row only because a list was
+     * empty: whereNotIn('id', []) excludes nothing, and alone (or as all of
+     * one OR branch) it passed the no-condition guard and wrote the whole
+     * table. A write meant for every row says so with whereRaw('1 = 1').
+     */
+    private function refuseAWriteOnEveryRow(string $method): void
+    {
+        $conditions = array_map(static fn (WhereCondition $where): array => [$where->connector, $where->matchesEveryRow()], $this->wheres);
+        if (WhereBranches::oneMatchesEveryRow($conditions)) {
+            throw new \LogicException(
+                "{$method} would write every row: its only condition is whereNotIn() with an empty list, which excludes nothing. "
+                . 'Skip the write when the list is empty, or state every row with whereRaw(\'1 = 1\').'
+            );
+        }
+    }
+
     private function assertValidOperator(string $operator): void
     {
         if (!in_array(strtoupper($operator), self::VALID_OPERATORS, true)) {

@@ -82,6 +82,7 @@ class DeleteQuery implements WhereCapableInterface
                 'Use where(), whereIn(), whereNull() etc. before calling executeWhere().'
             );
         }
+        $this->refuseAWriteOnEveryRow('executeWhere()');
 
         $where = $this->buildWhereClause();
         $sql = match (true) {

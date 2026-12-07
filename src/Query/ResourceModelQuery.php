@@ -831,7 +831,7 @@ final class ResourceModelQuery
      * {@see \Semitexa\Orm\Application\Service\Persistence\BulkResourceDelete}.
      *
      * @internal
-     * @return array{metadata: ResourceModelMetadata, where: string, params: array<string, mixed>, ownConditions: int, limit: ?int, readOnlyParts: list<string>, onlySoftDeleted: bool, includeSoftDeleted: bool}
+     * @return array{metadata: ResourceModelMetadata, where: string, params: array<string, mixed>, ownConditions: int, matchesEveryRow: bool, limit: ?int, readOnlyParts: list<string>, onlySoftDeleted: bool, includeSoftDeleted: bool}
      */
     public function deletion(): array
     {
@@ -848,6 +848,10 @@ final class ResourceModelQuery
             'where' => $where,
             'params' => $params,
             'ownConditions' => count($this->wheres),
+            'matchesEveryRow' => WhereBranches::oneMatchesEveryRow(array_map(
+                static fn (array $where): array => [$where['connector'], $where['kind'] === 'in' && $where['negated'] && $where['params'] === []],
+                $this->wheres,
+            )),
             'limit' => $this->limitValue,
             'readOnlyParts' => $readOnlyParts,
             'onlySoftDeleted' => $this->onlySoftDeleted,
@@ -1014,7 +1018,10 @@ final class ResourceModelQuery
                 ),
                 [],
             ],
-            'in' => [
+            // `x IN ()` is invalid SQL: an empty list renders as a
+            // guaranteed-false (IN) or guaranteed-true (NOT IN) predicate, and
+            // stays an 'in' so a write can tell it from a stated whereRaw().
+            'in' => $where['params'] === [] ? [$where['negated'] ? '1 = 1' : '1 = 0', []] : [
                 sprintf(
                     '%s %s (%s)',
                     SqlIdentifier::quote($where['column']->columnName),
@@ -1084,19 +1091,6 @@ final class ResourceModelQuery
     private function addIn(ColumnRef $column, array $values, bool $negated, string $connector): self
     {
         $this->assertColumnBelongsToCurrentResourceModel($column);
-
-        if ($values === []) {
-            // `x IN ()` is invalid SQL; use a guaranteed-false/true predicate
-            // so the overall boolean result is stable.
-            $this->wheres[] = [
-                'kind' => 'raw',
-                'connector' => $connector,
-                'sql' => $negated ? '1 = 1' : '1 = 0',
-                'params' => [],
-            ];
-
-            return $this;
-        }
 
         $params = [];
         $casted = [];
