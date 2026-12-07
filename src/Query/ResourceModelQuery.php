@@ -1155,10 +1155,13 @@ final class ResourceModelQuery
         $columnMetadata = $metadata->column($column->propertyName);
         $typeCaster = $this->typeCaster ?? new TypeCaster();
 
-        return $typeCaster->castToDb(
-            $value instanceof \BackedEnum ? $value->value : $value,
-            $this->toColumnDefinition($columnMetadata),
-        );
+        $cast = $typeCaster->castToDb($value instanceof \BackedEnum ? $value->value : $value, $this->toColumnDefinition($columnMetadata));
+
+        // A JSON column encodes an array; any other was bound as "Array", and a != delete took every row.
+        return is_array($cast) ? throw new \InvalidArgumentException(sprintf(
+            'where() on %s takes one value, not an array: use whereIn() or whereNotIn() for a list.',
+            $column->propertyName,
+        )) : $cast;
     }
 
     private function toColumnDefinition(ColumnMetadata $column): ColumnDefinition

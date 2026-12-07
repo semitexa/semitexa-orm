@@ -21,7 +21,7 @@ trait WhereTrait
         $this->assertValidOperator($operator);
         $paramName = $this->nextParam($column);
         $this->wheres[] = WhereCondition::compare('AND', $column, strtoupper($operator), $paramName);
-        $this->params[$paramName] = $value instanceof \BackedEnum ? $value->value : $value;
+        $this->params[$paramName] = self::oneValue($column, $value);
         return $this;
     }
 
@@ -30,7 +30,7 @@ trait WhereTrait
         $this->assertValidOperator($operator);
         $paramName = $this->nextParam($column);
         $this->wheres[] = WhereCondition::compare('OR', $column, strtoupper($operator), $paramName);
-        $this->params[$paramName] = $value instanceof \BackedEnum ? $value->value : $value;
+        $this->params[$paramName] = self::oneValue($column, $value);
         return $this;
     }
 
@@ -171,6 +171,23 @@ trait WhereTrait
                 . 'Skip the write when the list is empty, or state every row with whereRaw(\'1 = 1\').'
             );
         }
+    }
+
+    /**
+     * The value a comparison binds. An array used to be bound as "Array", so
+     * where('id', '!=', [1, 2]) matched every row and a delete emptied the table
+     * (tk-orm-where-array-value-silently-deletes-rows).
+     */
+    private static function oneValue(string $column, mixed $value): mixed
+    {
+        if (is_array($value)) {
+            throw new \InvalidArgumentException(sprintf(
+                'where() on %s takes one value, not an array: use whereIn() or whereNotIn() for a list.',
+                $column,
+            ));
+        }
+
+        return $value instanceof \BackedEnum ? $value->value : $value;
     }
 
     private function assertValidOperator(string $operator): void

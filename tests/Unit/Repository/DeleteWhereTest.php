@@ -205,6 +205,18 @@ final class DeleteWhereTest extends TestCase
     }
 
     #[Test]
+    public function an_array_value_is_refused_before_any_row_goes(): void
+    {
+        try {
+            $this->logs()->deleteWhere(static fn (ResourceModelQuery $q) => $q->where(BulkLogResourceModel::column('level'), Operator::NotEquals, ['debug', 'error']));
+            self::fail('where() with an array value was accepted.');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('use whereIn() or whereNotIn()', $e->getMessage());
+        }
+        self::assertCount(4, $this->orm->getAdapter()->query('SELECT id FROM bulk_logs')->rows);
+    }
+
+    #[Test]
     public function an_empty_not_in_beside_a_condition_excludes_nothing(): void
     {
         $deleted = $this->logs()->deleteWhere(static fn (ResourceModelQuery $q) => $q
