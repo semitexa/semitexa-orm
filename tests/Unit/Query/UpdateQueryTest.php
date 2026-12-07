@@ -47,6 +47,24 @@ final class UpdateQueryTest extends TestCase
     }
 
     #[Test]
+    public function an_empty_not_in_alone_is_refused_before_any_row_changes(): void
+    {
+        $adapter = (new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true)))->getAdapter();
+        $adapter->execute('CREATE TABLE widget (id INTEGER PRIMARY KEY, label TEXT NOT NULL)');
+        $adapter->execute("INSERT INTO widget (id, label) VALUES (1, 'a'), (2, 'b')");
+
+        try {
+            (new UpdateQuery('widget', $adapter))->whereNotIn('id', [])->executeWhere(['label' => 'gone']);
+            self::fail('An empty NOT IN alone updated the table.');
+        } catch (\LogicException $e) {
+            self::assertStringContainsString('would write every row', $e->getMessage());
+        }
+        self::assertSame(['a', 'b'], array_column($adapter->query('SELECT label FROM widget ORDER BY id')->rows, 'label'));
+
+        self::assertSame(1, (new UpdateQuery('widget', $adapter))->where('id', '=', 2)->whereNotIn('id', [])->executeWhere(['label' => 'two']));
+    }
+
+    #[Test]
     public function execute_updates_only_the_row_matching_the_primary_key(): void
     {
         (new UpdateQuery('widget', $this->adapter))->execute(['id' => 2, 'label' => 'renamed'], 'id');

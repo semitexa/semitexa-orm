@@ -59,6 +59,12 @@ final readonly class WhereCondition
         return new self('AND', 'raw', sql: $sql);
     }
 
+    /** An empty NOT IN: it excludes nothing, so on its own it matches every row. */
+    public function matchesEveryRow(): bool
+    {
+        return $this->kind === 'in' && $this->operator === 'NOT IN' && $this->placeholders === [];
+    }
+
     public function render(): string
     {
         if ($this->kind === 'raw') {

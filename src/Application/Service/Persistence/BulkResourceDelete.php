@@ -128,7 +128,7 @@ final class BulkResourceDelete
         return [$out, $renamed];
     }
 
-    /** @param array{ownConditions: int, readOnlyParts: list<string>, onlySoftDeleted: bool, includeSoftDeleted: bool} $plan */
+    /** @param array{ownConditions: int, matchesEveryRow: bool, readOnlyParts: list<string>, onlySoftDeleted: bool, includeSoftDeleted: bool} $plan */
     private function refuseWhatOneStatementCannotDo(ResourceModelMetadata $metadata, array $plan): void
     {
         $refuse = static fn (string $why): never => throw new \LogicException(sprintf('deleteWhere() on %s: %s', $metadata->className, $why));
@@ -137,6 +137,9 @@ final class BulkResourceDelete
         // without one of the caller's own, this would empty the whole scope.
         if ($plan['ownConditions'] === 0) {
             $refuse('the query has no condition of its own. Add where*() for the rows to delete.');
+        }
+        if ($plan['matchesEveryRow']) {
+            $refuse("its only condition is whereNotIn() with an empty list, which excludes nothing, so every row would go. Skip the delete when the list is empty, or state every row with whereRaw('1 = 1').");
         }
         if ($plan['readOnlyParts'] !== []) {
             $refuse(implode(', ', $plan['readOnlyParts']) . ' cannot shape a delete. limit() can, as a batch size.');

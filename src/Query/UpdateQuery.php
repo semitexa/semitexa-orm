@@ -78,6 +78,7 @@ class UpdateQuery implements WhereCapableInterface
                 'Use where(), whereIn(), whereNull() etc. before calling executeWhere().'
             );
         }
+        $this->refuseAWriteOnEveryRow('executeWhere()');
 
         if ($data === []) {
             throw new \InvalidArgumentException('executeWhere() requires at least one column to update.');

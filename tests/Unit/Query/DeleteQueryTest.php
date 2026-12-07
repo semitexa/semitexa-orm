@@ -188,7 +188,7 @@ final class DeleteQueryTest extends TestCase
     }
 
     #[Test]
-    public function an_empty_in_list_deletes_nothing_and_an_empty_not_in_list_excludes_nothing(): void
+    public function an_empty_in_list_deletes_nothing_and_an_empty_not_in_list_alone_is_refused(): void
     {
         // `IN ()` is invalid SQL on MySQL (SQLite happens to accept it, so the
         // statement text is checked too); an empty list is a valid input.
@@ -228,13 +228,49 @@ final class DeleteQueryTest extends TestCase
         (new DeleteQuery('widget', $spy))->whereIn('id', [])->executeWhere();
         self::assertSame([1, 2, 3], $this->remainingIds());
 
-        (new DeleteQuery('widget', $spy))->whereNotIn('id', [])->executeWhere();
-        self::assertSame([], $this->remainingIds());
+        // An empty NOT IN excludes nothing: alone it would delete every row.
+        try {
+            (new DeleteQuery('widget', $spy))->whereNotIn('id', [])->executeWhere();
+            self::fail('An empty NOT IN alone deleted the table.');
+        } catch (\LogicException $e) {
+            self::assertStringContainsString('would write every row', $e->getMessage());
+        }
+        self::assertSame([1, 2, 3], $this->remainingIds());
+
+        // Beside a condition of its own it excludes nothing and narrows nothing.
+        (new DeleteQuery('widget', $spy))->where('owner_id', '=', 'bob')->whereNotIn('id', [])->executeWhere();
+        self::assertSame([1, 2], $this->remainingIds());
 
         foreach ($statements as $sql) {
             self::assertStringNotContainsString('IN ()', $sql);
         }
         self::assertCount(2, $statements);
+    }
+
+    #[Test]
+    public function an_empty_not_in_as_a_whole_or_branch_is_refused(): void
+    {
+        try {
+            (new DeleteQuery('widget', $this->adapter))
+                ->where('owner_id', '=', 'bob')
+                ->orWhere('owner_id', '=', 'carol')
+                ->whereNotIn('id', [])
+                ->executeWhere();
+        } catch (\LogicException $e) {
+            self::fail('A NOT IN ANDed with a condition is not a whole branch: ' . $e->getMessage());
+        }
+        self::assertSame([1, 2], $this->remainingIds());
+
+        // `1 = 1 OR owner_id = 'alice'`: the first branch is only the empty list, so every row.
+        $this->expectException(\LogicException::class);
+        (new DeleteQuery('widget', $this->adapter))->whereNotIn('id', [])->orWhere('owner_id', '=', 'alice')->executeWhere();
+    }
+
+    #[Test]
+    public function every_row_stated_with_where_raw_is_still_a_choice(): void
+    {
+        self::assertSame(3, (new DeleteQuery('widget', $this->adapter))->whereRaw('1 = 1')->executeWhere());
+        self::assertSame([], $this->remainingIds());
     }
 
     #[Test]

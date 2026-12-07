@@ -187,6 +187,35 @@ final class DeleteWhereTest extends TestCase
     }
 
     #[Test]
+    public function an_empty_not_in_alone_is_not_a_choice_of_rows(): void
+    {
+        try {
+            $this->logs()->deleteWhere(static fn (ResourceModelQuery $q) => $q->whereNotIn(BulkLogResourceModel::column('id'), []));
+            self::fail('An empty NOT IN alone deleted every row.');
+        } catch (\LogicException $e) {
+            self::assertStringContainsString('whereNotIn() with an empty list', $e->getMessage());
+        }
+        self::assertCount(4, $this->orm->getAdapter()->query('SELECT id FROM bulk_logs')->rows);
+
+        // As one whole OR branch it is every row too: `1 = 1 OR level = 'error'`.
+        $this->expectException(\LogicException::class);
+        $this->logs()->deleteWhere(static fn (ResourceModelQuery $q) => $q
+            ->whereNotIn(BulkLogResourceModel::column('id'), [])
+            ->orWhere(BulkLogResourceModel::column('level'), Operator::Equals, 'error'));
+    }
+
+    #[Test]
+    public function an_empty_not_in_beside_a_condition_excludes_nothing(): void
+    {
+        $deleted = $this->logs()->deleteWhere(static fn (ResourceModelQuery $q) => $q
+            ->where(BulkLogResourceModel::column('level'), Operator::Equals, 'error')
+            ->whereNotIn(BulkLogResourceModel::column('id'), []));
+
+        self::assertSame(1, $deleted);
+        self::assertCount(3, $this->orm->getAdapter()->query('SELECT id FROM bulk_logs')->rows);
+    }
+
+    #[Test]
     public function include_soft_deleted_is_refused_as_ambiguous(): void
     {
         $this->expectExceptionObject(new \LogicException(
