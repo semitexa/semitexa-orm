@@ -27,8 +27,10 @@ use Semitexa\Core\Log\StaticLoggerBridge;
  *   as before. Not for a process whose Swoole timers run without a reactor:
  *   those use SIGALRM themselves.
  *
- * A renewal that finds the lease gone stops renewing and remembers it. One
- * that fails (the database is away) is logged once and tried again next tick.
+ * A renewal that finds the lease gone stops renewing, remembers it, and calls
+ * $onLost once, then and there: a callback that never returns would otherwise
+ * keep the loss unreported. One that fails (the database is away) is logged
+ * once and tried again next tick.
  */
 final class LeaseRenewal
 {
@@ -47,10 +49,12 @@ final class LeaseRenewal
     /**
      * @param \Closure(): bool $renew whether this consumer still holds the lease
      * @param float $intervalSeconds whole seconds outside a coroutine (an alarm has no fractions), at least one
+     * @param (\Closure(): void)|null $onLost called once, when a renewal finds the lease gone
      */
     public function __construct(
         private readonly \Closure $renew,
         private readonly float $intervalSeconds,
+        private readonly ?\Closure $onLost = null,
     ) {}
 
     public function start(): void
@@ -141,6 +145,9 @@ final class LeaseRenewal
                 if ($this->timerId !== null) {
                     \Swoole\Timer::clear($this->timerId);
                     $this->timerId = null;
+                }
+                if ($this->onLost !== null) {
+                    ($this->onLost)();
                 }
             }
         } catch (\Throwable $e) {

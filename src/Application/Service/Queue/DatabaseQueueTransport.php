@@ -178,8 +178,15 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
         $message = Row::of($claimed);
 
         $id = $message->string('id');
-        $renewal = new LeaseRenewal(fn (): bool => $this->renewLease($id), $this->leaseSeconds() / 3);
         $startedAt = microtime(true);
+        // Said once, by whoever finds the loss first: the renewal while the
+        // callback still runs (it may never return), else the guarded ack or
+        // nack that changed nothing.
+        $renewal = new LeaseRenewal(
+            fn (): bool => $this->renewLease($id),
+            $this->leaseSeconds() / 3,
+            fn () => $this->warnLeaseLost($queue, $id, $startedAt, 'renewal'),
+        );
         try {
             $renewal->start();
             try {
@@ -191,23 +198,29 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
         } catch (\Throwable $e) {
             $settled = $this->nack($claimed, $e);
         }
-        if ($settled === 0) {
-            // The guarded ack or nack changed nothing: said aloud, it was silent.
-            StaticLoggerBridge::warning('orm', sprintf(
-                'Queue "%s": message %s lost its lease while its callback ran (%.1f s): another consumer may have run it too.',
-                $queue,
-                $id,
-                microtime(true) - $startedAt,
-            ), [
-                'queue' => $queue,
-                'message_id' => $id,
-                'ran_seconds' => round(microtime(true) - $startedAt, 3),
-                'lease_seconds' => $this->leaseSeconds(),
-                'renewal_saw_the_loss' => $renewal->lost(),
-            ]);
+        if ($settled === 0 && !$renewal->lost()) {
+            $this->warnLeaseLost($queue, $id, $startedAt, 'settlement');
         }
 
         return true;
+    }
+
+    /** @param 'renewal'|'settlement' $foundBy */
+    private function warnLeaseLost(string $queue, string $id, float $startedAt, string $foundBy): void
+    {
+        StaticLoggerBridge::warning('orm', sprintf(
+            'Queue "%s": message %s lost its lease while its callback ran (%.1f s): another consumer may have run it too.',
+            $queue,
+            $id,
+            microtime(true) - $startedAt,
+        ), [
+            'queue' => $queue,
+            'message_id' => $id,
+            'ran_seconds' => round(microtime(true) - $startedAt, 3),
+            'lease_seconds' => $this->leaseSeconds(),
+            'found_by' => $foundBy,
+            'renewal_saw_the_loss' => $foundBy === 'renewal',
+        ]);
     }
 
     /**
@@ -358,7 +371,7 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
     private function renewalAdapter(): DatabaseAdapterInterface
     {
         $inCoroutine = class_exists(\Swoole\Coroutine::class, false) && \Swoole\Coroutine::getCid() > 0;
-        if ($inCoroutine || ($this->driver ??= $this->orm()->getDriver()) === 'sqlite') {
+        if ($inCoroutine || !DialectResolver::forDriver($this->driver ??= $this->orm()->getDriver())->usesConnectionPool()) {
             return $this->adapter();
         }
 
@@ -368,9 +381,11 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
     /** QUEUE_LEASE_SECONDS (300): how long a claim holds before a renewal, or another consumer, is due. */
     private function leaseSeconds(): int
     {
-        $seconds = (int) Environment::getEnvValue('QUEUE_LEASE_SECONDS', (string) self::DEFAULT_LEASE_SECONDS);
+        // A whole positive number of seconds, or the default: '1s' or '1.5'
+        // cast to 1 and made every lease a second long (CodeRabbit).
+        $raw = trim((string) Environment::getEnvValue('QUEUE_LEASE_SECONDS', (string) self::DEFAULT_LEASE_SECONDS));
 
-        return $seconds > 0 ? $seconds : self::DEFAULT_LEASE_SECONDS;
+        return preg_match('/^[1-9][0-9]{0,8}$/', $raw) === 1 ? (int) $raw : self::DEFAULT_LEASE_SECONDS;
     }
 
     /**

@@ -24,12 +24,19 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
     private DatabaseQueueTransport $other;
     private string|false $previousLease = false;
     private mixed $previousLogger = null;
+    private int $previousRuntimeHooks = 0;
+    /** @var array<string, mixed>|null */
+    private ?array $previousCoroutineOptions = null;
 
     /** @var \ArrayObject<int, array{message: string, context: array<string, mixed>}> */
     private \ArrayObject $warnings;
 
     protected function setUp(): void
     {
+        // Before any Co\run(): the runtime hooks and coroutine options this
+        // test changes are put back as found.
+        $this->previousRuntimeHooks = \Swoole\Runtime::getHookFlags();
+        $this->previousCoroutineOptions = \Swoole\Coroutine::getOptions();
         $this->orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true));
         $this->orm->getAdapter()->execute(
             'CREATE TABLE queue_messages (
@@ -78,10 +85,10 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
     {
         putenv($this->previousLease === false ? 'QUEUE_LEASE_SECONDS' : 'QUEUE_LEASE_SECONDS=' . $this->previousLease);
         (new \ReflectionProperty(StaticLoggerBridge::class, 'logger'))->setValue(null, $this->previousLogger);
-        // As after any Co\run() in this suite: hooks off outside a coroutine,
-        // and the next Co\run() hooking again (see ConnectionPoolTest).
-        \Swoole\Runtime::enableCoroutine(0);
-        \Swoole\Coroutine::set(['hook_flags' => SWOOLE_HOOK_ALL]);
+        // The hooks and options found. None set (null) is Co\run()'s default,
+        // which hooks everything: Coroutine::set() cannot unset an option.
+        \Swoole\Runtime::setHookFlags($this->previousRuntimeHooks);
+        \Swoole\Coroutine::set($this->previousCoroutineOptions ?? ['hook_flags' => SWOOLE_HOOK_ALL]);
     }
 
     #[Test]
@@ -123,6 +130,8 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
         self::assertSame(-1, \Swoole\Coroutine::getCid(), 'outside any coroutine, as queue:work runs');
         $handlerBefore = pcntl_signal_get_handler(SIGALRM);
         $asyncBefore = pcntl_async_signals();
+        $alarmBefore = pcntl_alarm(0);
+        $alarmTakenAt = microtime(true);
         $this->transport->publish('jobs', 'slow');
         $runs = 0;
         $stolen = false;
@@ -146,6 +155,7 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
             pcntl_alarm(0);
             pcntl_signal(SIGALRM, $handlerBefore);
             pcntl_async_signals($asyncBefore);
+            self::rearm($alarmBefore, $alarmTakenAt);
         }
 
         self::assertFalse($stolen, 'the lease was renewed: no second consumer could claim the message');
@@ -162,6 +172,8 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
     {
         $handlerBefore = pcntl_signal_get_handler(SIGALRM);
         $asyncBefore = pcntl_async_signals();
+        $alarmBefore = pcntl_alarm(0);
+        $alarmTakenAt = microtime(true);
         $callers = static function (): void {
         };
         $this->transport->publish('jobs', 'quick');
@@ -177,6 +189,7 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
             pcntl_alarm(0);
             pcntl_signal(SIGALRM, $handlerBefore);
             pcntl_async_signals($asyncBefore);
+            self::rearm($alarmBefore, $alarmTakenAt);
         }
 
         self::assertSame($callers, $handlerAfter);
@@ -215,10 +228,13 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
         $this->transport->publish('jobs', 'a');
         $handlerBefore = pcntl_signal_get_handler(SIGALRM);
         $asyncBefore = pcntl_async_signals();
+        $alarmBefore = pcntl_alarm(0);
+        $alarmTakenAt = microtime(true);
         $alarmLeft = null;
+        $warnedWhileRunning = null;
 
         try {
-            $this->transport->consumeOne('jobs', function () use (&$alarmLeft): void {
+            $this->transport->consumeOne('jobs', function () use (&$alarmLeft, &$warnedWhileRunning): void {
                 // Another consumer holds it now, with a lease of its own.
                 $this->orm->getAdapter()->execute("UPDATE queue_messages SET lease_owner = 'consumer-b', lease_expires_at = '2099-01-01 00:00:00'");
                 // Two renewals' time: the first finds the lease gone, no second one is armed.
@@ -227,20 +243,42 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
                     usleep(100_000);
                 }
                 $alarmLeft = pcntl_alarm(0);
+                $warnedWhileRunning = count($this->warnings);
                 throw new \RuntimeException('boom');
             });
         } finally {
             pcntl_alarm(0);
             pcntl_signal(SIGALRM, $handlerBefore);
             pcntl_async_signals($asyncBefore);
+            self::rearm($alarmBefore, $alarmTakenAt);
         }
 
         $row = $this->rows()[0] ?? [];
         self::assertSame(['processing', 'consumer-b', '2099-01-01 00:00:00', null], [$row['status'] ?? null, $row['lease_owner'] ?? null, $row['lease_expires_at'] ?? null, $row['last_error'] ?? null], "the other consumer's row is untouched");
         self::assertSame(0, $alarmLeft, 'no further renewal is armed');
-        self::assertCount(1, $this->warnings);
+        self::assertSame(1, $warnedWhileRunning, 'said when the renewal found it, while the callback still ran');
+        self::assertCount(1, $this->warnings, 'and once: the nack that changed nothing says nothing more');
+        self::assertSame('renewal', $this->warnings[0]['context']['found_by'] ?? null);
         self::assertTrue($this->warnings[0]['context']['renewal_saw_the_loss'] ?? null, 'the renewal remembered the loss');
         self::assertStringContainsString('lost its lease', $this->warnings[0]['message']);
+    }
+
+    #[Test]
+    public function a_lease_value_that_is_not_a_whole_number_of_seconds_is_the_default(): void
+    {
+        foreach (['1s', '1.5', '-5', '0'] as $value) {
+            putenv('QUEUE_LEASE_SECONDS=' . $value);
+            $this->orm->getAdapter()->execute('DELETE FROM queue_messages');
+            $this->transport->publish('jobs', 'a');
+            $lease = null;
+
+            $this->transport->consumeOne('jobs', function () use (&$lease): void {
+                $lease = (int) self::text($this->orm->getAdapter()->execute("SELECT strftime('%s', lease_expires_at) - strftime('%s', 'now') AS lease FROM queue_messages")->rows[0]['lease'] ?? null);
+            });
+
+            self::assertGreaterThanOrEqual(298, $lease, $value);
+            self::assertLessThanOrEqual(300, $lease, $value);
+        }
     }
 
     #[Test]
@@ -264,6 +302,14 @@ final class DatabaseQueueLeaseRenewalTest extends TestCase
         (new \ReflectionProperty(DatabaseQueueTransport::class, 'orm'))->setValue($transport, $this->orm);
 
         return $transport;
+    }
+
+    /** A caller's alarm found before the test, less the time the test took. */
+    private static function rearm(int $alarm, float $takenAt): void
+    {
+        if ($alarm > 0) {
+            pcntl_alarm(max(1, $alarm - (int) floor(microtime(true) - $takenAt)));
+        }
     }
 
     private static function text(mixed $value): string
