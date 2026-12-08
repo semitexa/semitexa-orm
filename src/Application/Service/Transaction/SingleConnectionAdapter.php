@@ -130,7 +130,11 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
             }
             unset($this->statements[$sql]);
             $stmt = $this->preparedStatement($sql);
-            $stmt->execute($params);
+            try {
+                $stmt->execute($params);
+            } catch (\PDOException $again) {
+                throw $this->typed($again);
+            }
         }
 
         $rows = $stmt->fetchAll(\PDO::FETCH_ASSOC);

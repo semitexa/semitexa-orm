@@ -62,6 +62,36 @@ final class TransactionManagerCaughtDeadlockTest extends TestCase
     }
 
     #[Test]
+    public function a_deadlock_on_the_re_prepared_retry_is_recorded_too(): void
+    {
+        $pool = new ScriptedPool();
+        $manager = new TransactionManager($pool, new ScriptedAdapter());
+        // 1615 asks for a re-prepare, and the retried statement deadlocks.
+        ScriptedStatement::$failures = ['UPDATE t SET v = 1' => [1615, 1213]];
+        $refused = null;
+
+        try {
+            $manager->run(function (DatabaseAdapterInterface $db) use (&$refused): void {
+                try {
+                    $db->execute('UPDATE t SET v = 1');
+                } catch (DeadlockException) {
+                }
+                try {
+                    $db->execute('INSERT INTO t VALUES (2)');
+                } catch (TransactionAbortedException $e) {
+                    $refused = $e;
+                }
+            });
+            self::fail('run() must throw the deadlock');
+        } catch (DeadlockException $e) {
+            self::assertSame(1213, $e->driverCode);
+        }
+
+        self::assertInstanceOf(TransactionAbortedException::class, $refused, 'the statement after it was refused');
+        self::assertSame(['UPDATE t SET v = 1', 'UPDATE t SET v = 1'], $pool->executed, 'the update ran twice (re-prepared) and the insert never reached the connection');
+    }
+
+    #[Test]
     public function a_nested_run_after_a_caught_deadlock_is_refused(): void
     {
         $manager = new TransactionManager(new ScriptedPool(), new ScriptedAdapter());

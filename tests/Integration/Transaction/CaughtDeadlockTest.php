@@ -33,6 +33,10 @@ final class CaughtDeadlockTest extends TestCase
     public function after_a_caught_deadlock_nothing_more_is_written_and_run_rethrows_it(): void
     {
         self::mysqlOrm('deadlocks are InnoDB\'s')->shutdown();
+        // Put back as found: none set (null) is Co\run()'s default, which
+        // hooks everything, and Coroutine::set() cannot unset an option.
+        $previousHooks = \Swoole\Runtime::getHookFlags();
+        $previousOptions = \Swoole\Coroutine::getOptions();
         \Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_ALL);
         $outcome = null;
         $afterTheDeadlock = null;
@@ -98,7 +102,8 @@ final class CaughtDeadlockTest extends TestCase
                 $orm->shutdown();
             });
         } finally {
-            \Swoole\Runtime::setHookFlags(0);
+            \Swoole\Runtime::setHookFlags($previousHooks);
+            \Swoole\Coroutine::set($previousOptions ?? ['hook_flags' => SWOOLE_HOOK_ALL]);
         }
 
         self::assertSame(DeadlockException::class, $outcome, 'run() rethrows the deadlock, which runWithRetry() replays');
