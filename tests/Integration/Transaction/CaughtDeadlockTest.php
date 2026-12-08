@@ -33,10 +33,15 @@ final class CaughtDeadlockTest extends TestCase
     public function after_a_caught_deadlock_nothing_more_is_written_and_run_rethrows_it(): void
     {
         self::mysqlOrm('deadlocks are InnoDB\'s')->shutdown();
-        // Put back as found: none set (null) is Co\run()'s default, which
-        // hooks everything, and Coroutine::set() cannot unset an option.
+        // enableCoroutine() and Coroutine\run() leave the runtime hooks on and a
+        // hook_flags coroutine option set. Put back: the hooks found, then the
+        // option. Coroutine::set() cannot remove a key, and an absent
+        // hook_flags is Coroutine\run()'s SWOOLE_HOOK_ALL default, so that is
+        // what an absent one is set back to (a hook_flags of 0 would turn the
+        // default off for every later run()). Setting it re-applies it to the
+        // runtime, as Coroutine\run() itself leaves it.
         $previousHooks = \Swoole\Runtime::getHookFlags();
-        $previousOptions = \Swoole\Coroutine::getOptions();
+        $previousOptions = \Swoole\Coroutine::getOptions() ?? [];
         \Swoole\Runtime::enableCoroutine(SWOOLE_HOOK_ALL);
         $outcome = null;
         $afterTheDeadlock = null;
@@ -103,7 +108,7 @@ final class CaughtDeadlockTest extends TestCase
             });
         } finally {
             \Swoole\Runtime::setHookFlags($previousHooks);
-            \Swoole\Coroutine::set($previousOptions ?? ['hook_flags' => SWOOLE_HOOK_ALL]);
+            \Swoole\Coroutine::set(['hook_flags' => $previousOptions['hook_flags'] ?? SWOOLE_HOOK_ALL] + $previousOptions);
         }
 
         self::assertSame(DeadlockException::class, $outcome, 'run() rethrows the deadlock, which runWithRetry() replays');
