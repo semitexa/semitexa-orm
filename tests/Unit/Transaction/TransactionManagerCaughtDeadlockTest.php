@@ -10,10 +10,13 @@ use Semitexa\Orm\Adapter\ConnectionPoolInterface;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\QueryResult;
 use Semitexa\Orm\Adapter\ServerCapability;
+use Semitexa\Orm\Application\Service\Transaction\SharedTestTransaction;
 use Semitexa\Orm\Application\Service\Transaction\TransactionManager;
+use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\Exception\DeadlockException;
 use Semitexa\Orm\Exception\LockWaitTimeoutException;
 use Semitexa\Orm\Exception\TransactionAbortedException;
+use Semitexa\Orm\OrmManager;
 
 /**
  * A callback that catches a deadlock and carries on: nothing more runs in the
@@ -89,6 +92,47 @@ final class TransactionManagerCaughtDeadlockTest extends TestCase
 
         self::assertInstanceOf(TransactionAbortedException::class, $refused, 'the statement after it was refused');
         self::assertSame(['UPDATE t SET v = 1', 'UPDATE t SET v = 1'], $pool->executed, 'the update ran twice (re-prepared) and the insert never reached the connection');
+    }
+
+    #[Test]
+    public function under_a_test_transaction_a_caught_deadlock_refuses_what_follows(): void
+    {
+        $path = sys_get_temp_dir() . '/semitexa-caught-deadlock-' . bin2hex(random_bytes(6)) . '.sqlite';
+        $config = new ConnectionConfig(driver: 'sqlite', sqlitePath: $path);
+        $transaction = SharedTestTransaction::begin('caught_deadlock_probe', $config);
+        $transaction->connection->exec('CREATE TABLE t (v INTEGER)');
+        $pool = new ScriptedPool();
+        $transaction->connection->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [ScriptedStatement::class, [$pool]]);
+        ScriptedStatement::$failures = ['UPDATE t SET v = 1' => [1213]];
+        $refused = null;
+
+        try {
+            $manager = new OrmManager(config: $config, connectionName: 'caught_deadlock_probe');
+            $manager->getTransactionManager()->run(function (DatabaseAdapterInterface $db) use (&$refused): void {
+                try {
+                    $db->execute('UPDATE t SET v = 1');
+                } catch (DeadlockException) {
+                }
+                try {
+                    $db->execute('INSERT INTO t VALUES (2)');
+                } catch (TransactionAbortedException $e) {
+                    $refused = $e;
+                }
+            });
+            self::fail('run() must throw the deadlock');
+        } catch (DeadlockException $e) {
+            self::assertSame(1213, $e->driverCode);
+        } finally {
+            $transaction->rollBack();
+            foreach ([$path, $path . '-wal', $path . '-shm'] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
+        }
+
+        self::assertInstanceOf(TransactionAbortedException::class, $refused, 'the statement after it was refused');
+        self::assertSame(['UPDATE t SET v = 1'], $pool->executed, 'the insert never reached the connection');
     }
 
     #[Test]

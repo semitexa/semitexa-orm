@@ -16,6 +16,8 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   `TransactionAbortedException` (its `getPrevious()` is the deadlock), and `run()` throws
   the deadlock itself, which `runWithRetry()` replays. A caught `LockWaitTimeoutException`
   is unchanged: MySQL keeps that transaction open, and it commits.
+- The same holds under a test transaction (`SharedTestTransaction`, which every `run()`
+  in a test nests in): after a caught deadlock the statements that follow are refused.
 
 ### Changed
 - `where()` and `orWhere()` with a `null` value are refused (`InvalidArgumentException`
