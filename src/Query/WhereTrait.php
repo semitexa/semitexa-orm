@@ -191,7 +191,7 @@ trait WhereTrait
             ));
         }
 
-        return $value instanceof \BackedEnum ? $value->value : $value;
+        return $value instanceof \BackedEnum ? $value->value : NullComparison::refuse($column, $value);
     }
 
     private function assertValidOperator(string $operator): void

@@ -5,6 +5,18 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Changed
+- `where()` and `orWhere()` with a `null` value are refused (`InvalidArgumentException`
+  naming the column and `whereNull()`/`whereNotNull()`), on `UpdateQuery`, `DeleteQuery`
+  (`execute($column, null)` too) and `ResourceModelQuery`, with any operator. They bound
+  `column = NULL`, which matches no row: a delete by a null parent removed nothing, and
+  `!= null` matched nothing either, silently. Code that passed `null` and expected no
+  match now throws: use `whereNull()`/`whereNotNull()`, or skip the condition. Not read
+  as `IS NULL`, so a null that arrives by accident (a missing tenant id) fails instead
+  of widening the match.
+
 ## 2026.12.08.0801 — 2026-12-08
 
 ### Fixed
