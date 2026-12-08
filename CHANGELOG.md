@@ -11,7 +11,9 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 - The `database` queue transport renews a message's lease while its job runs. Before, a
   job longer than the lease (300 s) was claimed by a second consumer and ran twice. In a
   coroutine a timer renews it; in `queue:work` a `SIGALRM` does (needs pcntl), so a
-  `sleep()` in a job longer than a third of the lease can return early.
+  `sleep()` or `usleep()` running in a job when the renewal comes due (every third of
+  the lease) returns early, and a blocking call longer than about two thirds of the lease
+  can still let it run out.
 - A job that finishes or fails after its lease was lost is now logged as a warning
   (channel `orm`) with the queue, the message id and how long it ran.
 
