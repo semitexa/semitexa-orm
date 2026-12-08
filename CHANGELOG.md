@@ -7,6 +7,16 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 ## Unreleased
 
+### Fixed
+- A callback in `run()` that catches a `DeadlockException` (or a `ConnectionLostException`)
+  and carries on no longer writes outside the transaction. The server had already rolled
+  it back, so the rows before the deadlock were gone and the rows after it were committed
+  one by one, and `run()` then failed with an untyped "There is no active transaction".
+  Now every later statement in it, and a nested `run()`, throws the new
+  `TransactionAbortedException` (its `getPrevious()` is the deadlock), and `run()` throws
+  the deadlock itself, which `runWithRetry()` replays. A caught `LockWaitTimeoutException`
+  is unchanged: MySQL keeps that transaction open, and it commits.
+
 ### Changed
 - `where()` and `orWhere()` with a `null` value are refused (`InvalidArgumentException`
   naming the column and `whereNull()`/`whereNotNull()`), on `UpdateQuery`, `DeleteQuery`

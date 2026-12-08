@@ -16,6 +16,7 @@ use Semitexa\Orm\Adapter\SqliteAdapter;
 use Semitexa\Orm\Exception\ConnectionLostException;
 use Semitexa\Orm\Exception\DeadlockException;
 use Semitexa\Orm\Exception\LockWaitTimeoutException;
+use Semitexa\Orm\Exception\TransactionAbortedException;
 use Semitexa\Orm\Exception\TransactionLockTimeoutException;
 
 class TransactionManager
@@ -295,12 +296,15 @@ class TransactionManager
      * @param callable(): T $call
      * @return T
      */
-    private static function classified(callable $call): mixed
+    private static function classified(callable $call, ?TransactionEnded $ended = null): mixed
     {
         try {
             return $call();
         } catch (\PDOException $e) {
-            throw DriverErrorClassifier::classify($e) ?? $e;
+            $error = DriverErrorClassifier::classify($e) ?? $e;
+            $ended?->record($error);
+
+            throw $error;
         }
     }
 
@@ -342,6 +346,7 @@ class TransactionManager
         $pdo = $this->pool->pop();
         $this->setActiveConnection($pdo);
         $this->setDepth(1);
+        $ended = new TransactionEnded();
         $connectionLost = false;
         $beginCutOff = false;
         $committing = false;
@@ -356,7 +361,7 @@ class TransactionManager
             // corrupts every subsequent transaction into the nested-savepoint
             // branch. A pushed-back dead connection is healed by the pool's
             // ensureAlive() on the next pop().
-            $connAdapter = new SingleConnectionAdapter($pdo, $serverVersion, $this->connectionName);
+            $connAdapter = new SingleConnectionAdapter($pdo, $serverVersion, $this->connectionName, $ended);
             $this->setCurrentAdapter($connAdapter);
             try {
                 // beginTransaction() runs on the raw PDO, so it bypasses the
@@ -377,9 +382,11 @@ class TransactionManager
             }
 
             $result = $callback($connAdapter);
+            $ended->throwCause(); // a caught deadlock: COMMIT would fail untyped
             $committing = true;
             $pdo->commit();
         } catch (\Throwable $e) {
+            $e = $e instanceof TransactionAbortedException ? $e->cause() : $e;
             $undo = $this->pendingEvents();
             $this->setPendingEvents([]);
             $connectionLost = $beginCutOff || $e instanceof ConnectionLostException
@@ -414,7 +421,7 @@ class TransactionManager
             $this->setDepth(0);
             // After the connection is back: the work (a storage delete) held
             // it through a call to another service.
-            self::runRolledBack($undo, $this->connectionName, $committing);
+            AfterRollback::runAll($undo, $this->connectionName, $committing);
         }
 
         // Flush OUTSIDE the try/catch: once commit() has returned, the
@@ -520,7 +527,7 @@ class TransactionManager
             // while this transaction's adapter and depth are still published
             // hands it a half-torn-down transaction to reason about.
             $mutex?->push(true);
-            self::runRolledBack($undo, $this->connectionName, $committing);
+            AfterRollback::runAll($undo, $this->connectionName, $committing);
         }
 
         // See runOuter(): post-commit flush must never report a committed
@@ -589,23 +596,28 @@ class TransactionManager
             throw new \LogicException('Nested transaction requested without an active PDO connection.');
         }
 
+        $outer = $this->currentAdapter();
+        $ended = $outer instanceof SingleConnectionAdapter ? $outer->ended() : null;
+        $ended?->refuseIfEnded();
+
         $depth = $this->depth() + 1;
         $this->setDepth($depth);
         $savepointName = 'sp_' . $depth;
         $buffered = count($this->pendingEvents());
 
-        $connAdapter = new SingleConnectionAdapter($pdo, $this->adapter->getServerVersion(), $this->connectionName);
+        $connAdapter = new SingleConnectionAdapter($pdo, $this->adapter->getServerVersion(), $this->connectionName, $ended);
 
         // Transaction-control statements go through the classifier too. They
         // run as raw PDO calls, so without this a connection lost while
         // opening or releasing a savepoint would surface as an untyped
         // PDOException that runWithRetry() cannot match — the retry taxonomy
         // would have a hole exactly on the nesting path.
-        self::classified(fn () => $pdo->exec("SAVEPOINT {$savepointName}"));
+        self::classified(fn () => $pdo->exec("SAVEPOINT {$savepointName}"), $ended);
 
         try {
             $result = $callback($connAdapter);
-            self::classified(fn () => $pdo->exec("RELEASE SAVEPOINT {$savepointName}"));
+            $ended?->throwCause(); // the savepoint went with it: RELEASE would fail untyped
+            self::classified(fn () => $pdo->exec("RELEASE SAVEPOINT {$savepointName}"), $ended);
 
             return $result;
         } catch (\Throwable $e) {
@@ -628,7 +640,7 @@ class TransactionManager
                 // (the original exception says why) or the connection died —
                 // the pool's push() hygiene handles the connection.
             }
-            self::runRolledBack($rolledBack, $this->connectionName);
+            AfterRollback::runAll($rolledBack, $this->connectionName);
             throw $e;
         } finally {
             $this->setDepth($this->depth() - 1);
@@ -660,36 +672,6 @@ class TransactionManager
                 StaticLoggerBridge::error('orm', 'A post-commit event listener or afterCommit() work failed; the transaction is committed and its follow-up is lost.', [
                     'event' => $event::class,
                     'connection' => $this->connectionName,
-                    'error' => $e->getMessage(),
-                ]);
-            }
-        }
-    }
-
-    /**
-     * What was buffered in what rolled back: its afterRollback() work runs, the
-     * rest is dropped. Not when the COMMIT threw ($committing): it may have gone
-     * through, and media then deleted the original of an asset whose row was
-     * kept. Left in place it is at worst a file nothing points at.
-     * @param array<object> $events
-     */
-    private static function runRolledBack(array $events, string $connectionName, bool $committing = false): void
-    {
-        $undo = array_filter($events, static fn (object $event): bool => $event instanceof AfterRollback);
-        $work = array_filter($undo, static fn (AfterRollback $event): bool => !$committing || $event->evenIfCommitFailed);
-        if (count($undo) > count($work)) {
-            StaticLoggerBridge::warning('orm', 'The commit failed and may have gone through: afterRollback() work was not run, and what it was to undo is kept.', [
-                'connection' => $connectionName,
-                'skipped' => count($undo) - count($work),
-            ]);
-        }
-
-        foreach ($work as $event) {
-            try {
-                ($event->work)();
-            } catch (\Throwable $e) {
-                StaticLoggerBridge::error('orm', 'afterRollback() work failed; what it was to undo stays.', [
-                    'connection' => $connectionName,
                     'error' => $e->getMessage(),
                 ]);
             }
