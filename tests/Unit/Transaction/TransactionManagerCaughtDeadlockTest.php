@@ -27,15 +27,19 @@ use Semitexa\Orm\OrmManager;
  */
 final class TransactionManagerCaughtDeadlockTest extends TestCase
 {
+    /** @var array<string, list<int>> the registry as this case found it */
+    private array $failuresFound = [];
+
     protected function setUp(): void
     {
+        $this->failuresFound = ScriptedStatement::$failures;
         ScriptedStatement::$failures = [];
     }
 
     protected function tearDown(): void
     {
-        // A static registry: nothing a case scripted is left for the next class.
-        ScriptedStatement::$failures = [];
+        // A static registry: put back as found, nothing a case scripted left behind.
+        ScriptedStatement::$failures = $this->failuresFound;
     }
 
     #[Test]
