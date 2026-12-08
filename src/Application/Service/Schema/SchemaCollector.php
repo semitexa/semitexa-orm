@@ -271,12 +271,12 @@ class SchemaCollector
 
         $isDeprecated = !empty($deprecatedAttrs);
         $phpType = $this->resolvePhpType($property);
-
         $propertyName = $property->getName();
         $columnName   = $column->name ?? $propertyName;
 
-        // Validate PHP type vs MySqlType
+        // The PHP type against the column type, then the column's modifiers against its type.
         $this->validateTypeMatch($phpType, $column->type, $propertyName, $className);
+        array_push($this->errors, ...ColumnModifiers::problems($column, $propertyName, $className));
 
         $nullable = $column->nullable || ($property->getType() instanceof \ReflectionNamedType && $property->getType()->allowsNull());
         if ($isPrimaryKey) {

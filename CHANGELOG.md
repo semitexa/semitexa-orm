@@ -20,6 +20,13 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   in a test nests in): after a caught deadlock the statements that follow are refused.
 
 ### Changed
+- A `#[Column]` modifier its type does not use is a schema error naming the property, the
+  class and the modifier, as a type mismatch is. Before, it was dropped without a word:
+  `Int, length: 50` became `INT`, `Datetime, length: 6` became `DATETIME`, and a
+  `Decimal` with no `precision` or `scale` became `DECIMAL(10,0)`, so MySQL stored `19.99`
+  as `20`. `length` belongs to `Varchar`, `Char` and `Binary`. `precision` and `scale`
+  belong to `Decimal`, which needs both. The rule is the same for `SqliteType`. No column
+  in the shipped packages is affected.
 - `where()` and `orWhere()` with a `null` value are refused (`InvalidArgumentException`
   naming the column and `whereNull()`/`whereNotNull()`), on `UpdateQuery`, `DeleteQuery`
   (`execute($column, null)` too) and `ResourceModelQuery`, with any operator. They bound
