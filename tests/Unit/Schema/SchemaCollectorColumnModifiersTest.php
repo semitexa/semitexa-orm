@@ -140,7 +140,12 @@ final class SchemaCollectorColumnModifiersTest extends TestCase
     #[Test]
     public function a_custom_type_renders_its_own_modifiers_and_is_left_alone(): void
     {
-        self::assertSame([], self::errors(CustomTypeModifiersModel::class, 'mysql'));
+        $collector = self::collector(CustomTypeModifiersModel::class, 'mysql');
+        $tables = $collector->collect();
+
+        self::assertArrayHasKey('modifier_custom_type', $tables, 'the model was collected, not skipped');
+        self::assertSame(['id', 'code'], array_keys($tables['modifier_custom_type']->getColumns()));
+        self::assertSame([], $collector->getErrors());
     }
 
     /**
