@@ -104,7 +104,7 @@ final class ResourceModelQuery
             'column' => $column,
             'operator' => $operator,
             'param' => $param,
-            'value' => $this->normalizeComparisonValue($column, $value),
+            'value' => $this->normalizeComparisonValue($column, NullComparison::refuse($column->propertyName, $value)),
         ];
 
         return $this;
@@ -121,7 +121,7 @@ final class ResourceModelQuery
             'column' => $column,
             'operator' => $operator,
             'param' => $param,
-            'value' => $this->normalizeComparisonValue($column, $value),
+            'value' => $this->normalizeComparisonValue($column, NullComparison::refuse($column->propertyName, $value)),
         ];
 
         return $this;
