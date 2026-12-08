@@ -621,6 +621,9 @@ class TransactionManager
 
             return $result;
         } catch (\Throwable $e) {
+            // Under a test transaction this is the outermost run(): a refusal
+            // that escaped goes up as the error before it, as in runOuter().
+            $e = $e instanceof TransactionAbortedException ? $e->cause() : $e;
             // Both statements are guarded: on a deadlock (1213) InnoDB has
             // already rolled the WHOLE transaction back and destroyed every
             // savepoint, so ROLLBACK TO throws 1305 "SAVEPOINT does not exist"

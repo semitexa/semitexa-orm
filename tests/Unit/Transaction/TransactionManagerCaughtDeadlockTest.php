@@ -32,6 +32,12 @@ final class TransactionManagerCaughtDeadlockTest extends TestCase
         ScriptedStatement::$failures = [];
     }
 
+    protected function tearDown(): void
+    {
+        // A static registry: nothing a case scripted is left for the next class.
+        ScriptedStatement::$failures = [];
+    }
+
     #[Test]
     public function a_caught_deadlock_refuses_what_follows_and_run_with_retry_replays_the_work(): void
     {
@@ -133,6 +139,38 @@ final class TransactionManagerCaughtDeadlockTest extends TestCase
 
         self::assertInstanceOf(TransactionAbortedException::class, $refused, 'the statement after it was refused');
         self::assertSame(['UPDATE t SET v = 1'], $pool->executed, 'the insert never reached the connection');
+    }
+
+    #[Test]
+    public function under_a_test_transaction_an_uncaught_refusal_leaves_run_as_the_deadlock(): void
+    {
+        $path = sys_get_temp_dir() . '/semitexa-caught-deadlock-' . bin2hex(random_bytes(6)) . '.sqlite';
+        $config = new ConnectionConfig(driver: 'sqlite', sqlitePath: $path);
+        $transaction = SharedTestTransaction::begin('caught_deadlock_probe', $config);
+        $transaction->connection->exec('CREATE TABLE t (v INTEGER)');
+        $transaction->connection->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [ScriptedStatement::class, [new ScriptedPool()]]);
+        ScriptedStatement::$failures = ['UPDATE t SET v = 1' => [1213]];
+
+        try {
+            $manager = new OrmManager(config: $config, connectionName: 'caught_deadlock_probe');
+            $manager->getTransactionManager()->run(function (DatabaseAdapterInterface $db): void {
+                try {
+                    $db->execute('UPDATE t SET v = 1');
+                } catch (DeadlockException) {
+                }
+                $db->execute('INSERT INTO t VALUES (2)');
+            });
+            self::fail('run() must throw');
+        } catch (\Throwable $e) {
+            self::assertInstanceOf(DeadlockException::class, $e, 'the deadlock, which runWithRetry() matches, not the refusal');
+        } finally {
+            $transaction->rollBack();
+            foreach ([$path, $path . '-wal', $path . '-shm'] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
+        }
     }
 
     #[Test]
