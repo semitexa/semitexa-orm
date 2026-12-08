@@ -123,7 +123,9 @@ final class SharedTestTransaction
             $connectionName,
             $pool === null ? 'sqlite' : 'mysql',
             $pdo,
-            new SingleConnectionAdapter($pdo, $serverVersion, $connectionName),
+            // Every run() under it nests here and shares this: a caught deadlock
+            // refuses what follows, as in an outer transaction of its own.
+            new SingleConnectionAdapter($pdo, $serverVersion, $connectionName, new TransactionEnded()),
             $orm,
         );
     }
