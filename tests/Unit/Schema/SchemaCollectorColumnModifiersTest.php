@@ -7,6 +7,7 @@ namespace Semitexa\Orm\Tests\Unit\Schema;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Discovery\ClassDiscovery;
+use Semitexa\Orm\Adapter\DatabaseType;
 use Semitexa\Orm\Adapter\MySqlType;
 use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Application\Service\Schema\SchemaCollector;
@@ -66,6 +67,32 @@ final readonly class WellDeclaredModifiersModel
     ) {}
 }
 
+/** A type of the application's own, rendering a length into its canonical name. */
+final class CustomVarcharType implements DatabaseType
+{
+    public function toSql(?int $length = null, ?int $precision = null, ?int $scale = null): string
+    {
+        return MySqlType::Varchar->toSql($length);
+    }
+
+    public function canonicalName(?int $length = null, ?int $precision = null, ?int $scale = null): string
+    {
+        return MySqlType::Varchar->canonicalName($length);
+    }
+}
+
+#[FromTable(name: 'modifier_custom_type')]
+final readonly class CustomTypeModifiersModel
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'auto')]
+        #[Column(type: MySqlType::Int)]
+        public int $id,
+        #[Column(type: new CustomVarcharType(), length: 64)]
+        public string $code,
+    ) {}
+}
+
 /**
  * A #[Column] modifier the type does not render was dropped without a word,
  * and a Decimal without precision or scale was DECIMAL(10,0), which stored
@@ -102,7 +129,18 @@ final class SchemaCollectorColumnModifiersTest extends TestCase
     #[Test]
     public function modifiers_a_type_renders_pass(): void
     {
-        self::assertSame([], self::errors(WellDeclaredModifiersModel::class, 'mysql'));
+        $collector = self::collector(WellDeclaredModifiersModel::class, 'mysql');
+        $tables = $collector->collect();
+
+        self::assertArrayHasKey('modifier_well_declared', $tables, 'the model was collected, not skipped');
+        self::assertSame(['id', 'price', 'name', 'country', 'count'], array_keys($tables['modifier_well_declared']->getColumns()));
+        self::assertSame([], $collector->getErrors());
+    }
+
+    #[Test]
+    public function a_custom_type_renders_its_own_modifiers_and_is_left_alone(): void
+    {
+        self::assertSame([], self::errors(CustomTypeModifiersModel::class, 'mysql'));
     }
 
     /**
@@ -111,11 +149,18 @@ final class SchemaCollectorColumnModifiersTest extends TestCase
      */
     private static function errors(string $model, string $driver): array
     {
-        $discovery = (new self('errors'))->createStub(ClassDiscovery::class);
-        $discovery->method('findClassesWithAttribute')->willReturn([$model]);
-        $collector = new SchemaCollector(classDiscovery: $discovery, driver: $driver);
+        $collector = self::collector($model, $driver);
         $collector->collect();
 
         return array_values($collector->getErrors());
+    }
+
+    /** @param class-string $model */
+    private static function collector(string $model, string $driver): SchemaCollector
+    {
+        $discovery = (new self('errors'))->createStub(ClassDiscovery::class);
+        $discovery->method('findClassesWithAttribute')->willReturn([$model]);
+
+        return new SchemaCollector(classDiscovery: $discovery, driver: $driver);
     }
 }

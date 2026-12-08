@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Application\Service\Schema;
 
+use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Attribute\Column;
 
 /**
@@ -23,8 +25,12 @@ final class ColumnModifiers
     /** @return list<string> one message per modifier problem, naming property, class and modifier */
     public static function problems(Column $column, string $property, string $className): array
     {
-        // A custom DatabaseType that is no backed enum is named by its canonical name.
-        $type = $column->type instanceof \BackedEnum ? (string) $column->type->value : $column->type->canonicalName();
+        // Only the built-in types are known here: a custom DatabaseType renders
+        // its own modifiers, and its canonical name may already carry them.
+        if (!$column->type instanceof MySqlType && !$column->type instanceof SqliteType) {
+            return [];
+        }
+        $type = $column->type->value;
         $at = "Property '{$property}' in '{$className}'";
         $problems = [];
 
