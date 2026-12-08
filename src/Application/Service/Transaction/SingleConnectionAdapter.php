@@ -43,11 +43,14 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
 
     /**
      * @param string $connectionName the connection $connection was taken from (see MysqlAdapter)
+     * @param TransactionEnded|null $ended set inside a TransactionManager transaction: a
+     *        deadlock or a lost connection recorded there refuses every later statement
      */
     public function __construct(
         private readonly \PDO $connection,
         private readonly string $serverVersion,
         private readonly string $connectionName = ReplicatedWriteGuard::DEFAULT_CONNECTION,
+        private readonly ?TransactionEnded $ended = null,
     ) {}
 
     public function supports(ServerCapability $capability): bool
@@ -79,6 +82,7 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
 
     public function execute(string $sql, array $params = []): QueryResult
     {
+        $this->ended?->refuseIfEnded();
         ReplicatedWriteGuard::check($sql, $this->connectionName);
 
         // Same recording seam as MysqlAdapter: without it, every query run
@@ -122,11 +126,15 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
             // caller (TransactionManager::runWithRetry) can replay the WHOLE
             // transaction — the only correct retry unit in here.
             if (($e->errorInfo[1] ?? null) !== 1615) {
-                throw DriverErrorClassifier::classify($e) ?? $e;
+                throw $this->typed($e);
             }
             unset($this->statements[$sql]);
             $stmt = $this->preparedStatement($sql);
-            $stmt->execute($params);
+            try {
+                $stmt->execute($params);
+            } catch (\PDOException $again) {
+                throw $this->typed($again);
+            }
         }
 
         $rows = $stmt->fetchAll(\PDO::FETCH_ASSOC);
@@ -143,6 +151,7 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
 
     public function query(string $sql): QueryResult
     {
+        $this->ended?->refuseIfEnded();
         ReplicatedWriteGuard::check($sql, $this->connectionName);
 
         if (!QueryRecorder::isRecording() && SlowQueryLog::thresholdMs() <= 0) {
@@ -166,7 +175,7 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
         try {
             $stmt = $this->connection->query($sql);
         } catch (\PDOException $e) {
-            throw DriverErrorClassifier::classify($e) ?? $e;
+            throw $this->typed($e);
         }
 
         // query() returns false instead of throwing when the connection is not
@@ -195,9 +204,24 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
         return $this->connection->lastInsertId();
     }
 
+    /** What a nested run() on this connection shares with its outer transaction. */
+    public function ended(): ?TransactionEnded
+    {
+        return $this->ended;
+    }
+
     public function getConnection(): \PDO
     {
         return $this->connection;
+    }
+
+    /** The typed error, recorded first if it ended the transaction. */
+    private function typed(\PDOException $e): \Throwable
+    {
+        $error = DriverErrorClassifier::classify($e) ?? $e;
+        $this->ended?->record($error);
+
+        return $error;
     }
 
     private function preparedStatement(string $sql): \PDOStatement
