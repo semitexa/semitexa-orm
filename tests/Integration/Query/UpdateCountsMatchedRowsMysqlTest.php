@@ -23,20 +23,30 @@ final class UpdateCountsMatchedRowsMysqlTest extends TestCase
 
     private OrmManager $orm;
 
+    /** A name of this run's own: the test never drops a table it did not create. */
+    private string $table = '';
+
+    private bool $created = false;
+
     protected function setUp(): void
     {
         $this->orm = self::mysqlOrm('the changed-versus-matched count is MySQL\'s');
+        $this->table = 'rowcount_' . bin2hex(random_bytes(6));
         $db = $this->orm->getAdapter();
-        $db->execute('DROP TABLE IF EXISTS rowcount_settings');
-        $db->execute('CREATE TABLE rowcount_settings (id VARCHAR(8) PRIMARY KEY, value VARCHAR(16) NOT NULL) ENGINE=InnoDB');
-        $db->execute("INSERT INTO rowcount_settings VALUES ('a', 'on'), ('b', 'on'), ('c', 'off')");
+        // CREATE without IF NOT EXISTS: a table by this name, however unlikely,
+        // fails the test instead of being written to or dropped (orm#137 review).
+        $db->execute('CREATE TABLE ' . $this->table . ' (id VARCHAR(8) PRIMARY KEY, value VARCHAR(16) NOT NULL) ENGINE=InnoDB');
+        $this->created = true;
+        $db->execute('INSERT INTO ' . $this->table . " VALUES ('a', 'on'), ('b', 'on'), ('c', 'off')");
     }
 
     protected function tearDown(): void
     {
         if (isset($this->orm)) {
             try {
-                $this->orm->getAdapter()->execute('DROP TABLE IF EXISTS rowcount_settings');
+                if ($this->created) {
+                    $this->orm->getAdapter()->execute('DROP TABLE ' . $this->table);
+                }
             } finally {
                 $this->orm->shutdown();
             }
@@ -48,21 +58,21 @@ final class UpdateCountsMatchedRowsMysqlTest extends TestCase
     {
         $db = $this->orm->getAdapter();
 
-        self::assertSame(1, (new UpdateQuery('rowcount_settings', $db))->execute(['id' => 'a', 'value' => 'on'], 'id'), 'matched, unchanged: 1, as on SQLite');
-        self::assertSame(1, (new UpdateQuery('rowcount_settings', $db))->execute(['id' => 'a', 'value' => 'off'], 'id'), 'matched and changed');
-        self::assertSame(0, (new UpdateQuery('rowcount_settings', $db))->execute(['id' => 'zz', 'value' => 'on'], 'id'), 'a missing row is still 0');
+        self::assertSame(1, (new UpdateQuery($this->table, $db))->execute(['id' => 'a', 'value' => 'on'], 'id'), 'matched, unchanged: 1, as on SQLite');
+        self::assertSame(1, (new UpdateQuery($this->table, $db))->execute(['id' => 'a', 'value' => 'off'], 'id'), 'matched and changed');
+        self::assertSame(0, (new UpdateQuery($this->table, $db))->execute(['id' => 'zz', 'value' => 'on'], 'id'), 'a missing row is still 0');
 
         // Two match, one of them already holds the value.
-        self::assertSame(2, (new UpdateQuery('rowcount_settings', $db))->whereIn('id', ['b', 'c'])->executeWhere(['value' => 'on']));
+        self::assertSame(2, (new UpdateQuery($this->table, $db))->whereIn('id', ['b', 'c'])->executeWhere(['value' => 'on']));
 
         // A compare-and-set whose next value is the expected one.
         $cas = $db->execute(
-            'UPDATE rowcount_settings SET value = :next WHERE id = :id AND value = :expected',
+            'UPDATE ' . $this->table . ' SET value = :next WHERE id = :id AND value = :expected',
             ['next' => 'on', 'id' => 'b', 'expected' => 'on'],
         );
         self::assertSame(1, $cas->rowCount, 'the claim matched: it is won, not lost');
 
-        $values = array_column($db->query('SELECT id, value FROM rowcount_settings ORDER BY id')->fetchAll(), 'value', 'id');
+        $values = array_column($db->query('SELECT id, value FROM ' . $this->table . ' ORDER BY id')->fetchAll(), 'value', 'id');
         self::assertSame(['a' => 'off', 'b' => 'on', 'c' => 'on'], $values);
     }
 }
