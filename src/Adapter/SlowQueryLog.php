@@ -25,7 +25,8 @@ final class SlowQueryLog
         return self::$thresholdMs ??= (float) (Environment::getEnvValue('DB_SLOW_QUERY_MS', '0') ?? '0');
     }
 
-    public static function maybeLog(string $sql, float $milliseconds): void
+    /** @param bool $mysqlQuoting the statement uses MySQL quoting rules */
+    public static function maybeLog(string $sql, float $milliseconds, bool $mysqlQuoting = false): void
     {
         $threshold = self::thresholdMs();
 
@@ -37,6 +38,10 @@ final class SlowQueryLog
         if ($threshold <= 0 || $milliseconds < $threshold) {
             return;
         }
+
+        // Literals written into the text are masked: a log line outlives the
+        // request, and only bindings were ever redacted.
+        $sql = SqlLiteralMask::mask($sql, $mysqlQuoting);
 
         StaticLoggerBridge::warning('orm', 'Slow query.', [
             'ms' => round($milliseconds, 1),

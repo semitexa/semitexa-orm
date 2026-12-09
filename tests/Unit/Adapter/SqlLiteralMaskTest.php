@@ -1,0 +1,162 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Orm\Tests\Unit\Adapter;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Core\Log\LoggerInterface;
+use Semitexa\Core\Log\StaticLoggerBridge;
+use Semitexa\Orm\Adapter\QueryRecorder;
+use Semitexa\Orm\Adapter\SlowQueryLog;
+use Semitexa\Orm\Adapter\SqlLiteralMask;
+
+/**
+ * A value written into SQL text reached traces and the slow-query log as it
+ * was: only bindings went through redaction. The recorder and the slow log
+ * now keep the text with its quoted literals masked.
+ */
+final class SqlLiteralMaskTest extends TestCase
+{
+    protected function tearDown(): void
+    {
+        for ($i = 0; $i < 5; $i++) {
+            QueryRecorder::stop();
+        }
+        StaticLoggerBridge::reset();
+        putenv('DB_SLOW_QUERY_MS');
+        SlowQueryLog::resetForTests();
+    }
+
+    /** @return iterable<string, array{string, bool, string}> */
+    public static function statements(): iterable
+    {
+        yield 'a string literal' => [
+            "SELECT * FROM users WHERE api_key = 'sk-live-123' AND id = 7",
+            false,
+            "SELECT * FROM users WHERE api_key = '?' AND id = 7",
+        ];
+        yield 'a doubled quote stays inside its literal' => [
+            "UPDATE notes SET body = 'it''s secret' WHERE id = :id",
+            false,
+            "UPDATE notes SET body = '?' WHERE id = :id",
+        ];
+        yield 'MySQL: a backslash-escaped quote stays inside its literal' => [
+            "SELECT 1 FROM t WHERE a = 'x\\'still secret' AND b = ?",
+            true,
+            "SELECT 1 FROM t WHERE a = '?' AND b = ?",
+        ];
+        yield 'MySQL: a double-quoted string is a literal' => [
+            'SELECT * FROM `users` WHERE `token` = "abc"',
+            true,
+            "SELECT * FROM `users` WHERE `token` = '?'",
+        ];
+        yield 'standard SQL: a double-quoted name is an identifier' => [
+            'SELECT "token" FROM "users" WHERE "token" = \'abc\'',
+            false,
+            'SELECT "token" FROM "users" WHERE "token" = \'?\'',
+        ];
+        yield 'a quote inside a quoted identifier opens nothing' => [
+            "SELECT `it's` FROM t WHERE x = 'v'",
+            true,
+            "SELECT `it's` FROM t WHERE x = '?'",
+        ];
+        yield 'comments are copied, a quote in them opens nothing' => [
+            "SELECT 1 -- don't\nFROM t /* it's */ WHERE a = 'v' # isn't\n",
+            true,
+            "SELECT 1 -- don't\nFROM t /* it's */ WHERE a = '?' # isn't\n",
+        ];
+        yield 'numbers and placeholders stay' => [
+            'SELECT * FROM t WHERE a = 1.5 AND b IN (:in0, :in1) AND c = ? LIMIT 10',
+            false,
+            'SELECT * FROM t WHERE a = 1.5 AND b IN (:in0, :in1) AND c = ? LIMIT 10',
+        ];
+        yield 'a literal never closed keeps only the keyword and the table' => [
+            "SELECT * FROM users WHERE password = 'hunter2",
+            false,
+            'SELECT users /* not shown: a quoted literal is not closed */',
+        ];
+        yield 'a table named after the open quote is not read from the literal' => [
+            "INSERT INTO audit (note) VALUES ('FROM secrets",
+            false,
+            'INSERT audit /* not shown: a quoted literal is not closed */',
+        ];
+    }
+
+    #[Test]
+    #[DataProvider('statements')]
+    public function quoted_literals_are_masked(string $sql, bool $mysql, string $expected): void
+    {
+        self::assertSame($expected, SqlLiteralMask::mask($sql, $mysql));
+    }
+
+    #[Test]
+    public function the_mask_is_not_a_positional_placeholder(): void
+    {
+        $masked = SqlLiteralMask::mask("SELECT * FROM t WHERE note = 'why?' AND email = ?");
+
+        // One `?` outside quotes, as before: a bare `?` would shift every
+        // binding after it onto the wrong column.
+        self::assertSame(1, preg_match_all("/\\?(?=(?:[^']*'[^']*')*[^']*$)/", $masked));
+    }
+
+    #[Test]
+    public function the_recorder_keeps_the_masked_text_and_hands_it_to_the_observer(): void
+    {
+        QueryRecorder::start();
+        $seen = [];
+        QueryRecorder::observe(static function (string $sql) use (&$seen): void {
+            $seen[] = $sql;
+        });
+
+        QueryRecorder::record("SELECT * FROM users WHERE token = \"t0k\" AND id = :id", ['id' => 1], 1.0, mysqlQuoting: true);
+
+        $expected = "SELECT * FROM users WHERE token = '?' AND id = :id";
+        self::assertSame([$expected], $seen);
+        self::assertSame([['sql' => $expected, 'params' => ['id' => 1], 'timeMs' => 1.0]], QueryRecorder::drain());
+    }
+
+    #[Test]
+    public function the_slow_query_log_writes_the_masked_text(): void
+    {
+        $logger = new class () implements LoggerInterface {
+            /** @var list<array{message: string, context: array<string, mixed>}> */
+            public array $warnings = [];
+
+            public function warning(string $message, array $context = []): void
+            {
+                $this->warnings[] = ['message' => $message, 'context' => $context];
+            }
+
+            public function error(string $message, array $context = []): void
+            {
+            }
+
+            public function critical(string $message, array $context = []): void
+            {
+            }
+
+            public function info(string $message, array $context = []): void
+            {
+            }
+
+            public function notice(string $message, array $context = []): void
+            {
+            }
+
+            public function debug(string $message, array $context = []): void
+            {
+            }
+        };
+        StaticLoggerBridge::set($logger);
+        putenv('DB_SLOW_QUERY_MS=1');
+        SlowQueryLog::resetForTests();
+
+        SlowQueryLog::maybeLog("SELECT * FROM users WHERE api_key = 'sk-live-123'", 50.0);
+
+        self::assertCount(1, $logger->warnings);
+        self::assertSame("SELECT * FROM users WHERE api_key = '?'", $logger->warnings[0]['context']['sql'] ?? null);
+    }
+}
