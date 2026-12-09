@@ -27,8 +27,9 @@ use Semitexa\Orm\Application\Service\Transaction\TransactionAwareAdapter;
  * READ COMMITTED a concurrent insert of the same key is not blocked, and only
  * a unique key on what may not be written twice stops the second write.
  * SQLite has no row locks and none
- * is added: its transactions serialize writers, so the second of two racing
- * check-then-writes fails to commit instead of writing twice. It applies to
+ * is added: TransactionManager opens its transactions with BEGIN IMMEDIATE,
+ * so the second of two racing check-then-writes waits for the first to commit
+ * and then reads what it wrote. It applies to
  * fetchAll()/fetchOne()/fetch*As() and exists(); an aggregate or a page of a
  * locking query is refused, and relations loaded with withRelation() are read
  * without a lock.

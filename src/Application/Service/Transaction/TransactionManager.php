@@ -496,8 +496,17 @@ class TransactionManager
             // active connection behind, so the NEXT run() on this coroutine
             // would take the nested-savepoint branch against a transaction
             // that was never opened.
+            // IMMEDIATE, not PDO's deferred BEGIN: a deferred transaction that
+            // reads first holds a snapshot, and when another process wrote
+            // since, its first write fails at once with SQLITE_BUSY. SQLite
+            // does not wait then (the wait could deadlock), so busy_timeout
+            // never applied: of two workers doing check-then-write 200 times
+            // on one file, one failed all 200 (tk-orm-sqlite-transactions-
+            // begin-deferred). IMMEDIATE takes the write lock at BEGIN, where
+            // busy_timeout does wait. PDO's inTransaction(), commit() and
+            // rollBack() follow the connection's state on PHP 8.4.
             try {
-                $pdo->beginTransaction();
+                $pdo->exec('BEGIN IMMEDIATE');
             } catch (\PDOException $beginFailure) {
                 throw DriverErrorClassifier::classify($beginFailure) ?? $beginFailure;
             }

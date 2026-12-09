@@ -78,4 +78,15 @@ final class BeginRefusingPdo extends \PDO
     {
         throw new \PDOException('SQLSTATE[HY000]: General error: 5 cannot start a transaction within a transaction');
     }
+
+    // The manager opens its SQLite transactions with a raw BEGIN IMMEDIATE
+    // (tk-orm-sqlite-transactions-begin-deferred): refuse that one too.
+    public function exec(string $statement): int|false
+    {
+        if (preg_match('/^\s*BEGIN\b/i', $statement) === 1) {
+            $this->beginTransaction();
+        }
+
+        return parent::exec($statement);
+    }
 }

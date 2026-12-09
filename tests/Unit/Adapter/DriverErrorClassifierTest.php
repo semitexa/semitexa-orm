@@ -30,6 +30,13 @@ final class DriverErrorClassifierTest extends TestCase
             [['08S01', 0, 'Communication link failure'], ConnectionLostException::class, true],
             [['23000', 1062, "Duplicate entry 'x' for key 'y'"], ConstraintViolationException::class, false],
             [['23000', 1452, 'Cannot add or update a child row'], ConstraintViolationException::class, false],
+            // SQLite's SQLITE_BUSY, plain and as extended codes (BUSY_SNAPSHOT,
+            // BUSY_RECOVERY, BUSY_TIMEOUT): replayable, so runWithRetry replays
+            // it (tk-orm-sqlite-transactions-begin-deferred).
+            [['HY000', 5, 'database is locked'], LockWaitTimeoutException::class, true],
+            [['HY000', 517, 'database is locked'], LockWaitTimeoutException::class, true],
+            [['HY000', 261, 'database is locked'], LockWaitTimeoutException::class, true],
+            [['HY000', 773, 'database is locked'], LockWaitTimeoutException::class, true],
         ];
 
         foreach ($cases as [$errorInfo, $expectedClass, $expectedTransient]) {
@@ -53,6 +60,20 @@ final class DriverErrorClassifierTest extends TestCase
         $pdoException->errorInfo = ['42000', 1064, 'syntax error'];
 
         self::assertNull(DriverErrorClassifier::classify($pdoException));
+    }
+
+    #[Test]
+    public function a_code_whose_low_byte_is_five_is_busy_only_below_mysqls_range(): void
+    {
+        // 1029 & 0xFF is 5: a MySQL errno is never read as SQLite's BUSY.
+        $mysql = new \PDOException('View is not base table');
+        $mysql->errorInfo = ['HY000', 1029, 'x'];
+        self::assertNull(DriverErrorClassifier::classify($mysql));
+
+        // 6 (LOCKED, a shared-cache conflict) is not BUSY.
+        $locked = new \PDOException('database table is locked');
+        $locked->errorInfo = ['HY000', 6, 'database table is locked'];
+        self::assertNull(DriverErrorClassifier::classify($locked));
     }
 
     #[Test]
