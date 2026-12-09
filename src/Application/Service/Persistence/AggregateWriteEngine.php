@@ -12,7 +12,6 @@ use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\ServerCapability;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Exception\InvalidRelationWriteException;
-use Semitexa\Orm\Exception\StaleAggregateException;
 use Semitexa\Orm\Exception\TenantScopeViolationException;
 use Semitexa\Orm\Domain\Enum\ResourceChangeOperation;
 use Semitexa\Orm\Domain\Event\ResourceChangedEvent;
@@ -426,7 +425,7 @@ final class AggregateWriteEngine
         );
 
         if ($adapter->execute($sql, $params)->rows === []) {
-            throw $this->staleDelete($metadata, $expectedVersion);
+            throw WriteMiss::stale('deleting', $metadata->tableName, $params['__pk'], $expectedVersion);
         }
     }
 
@@ -524,14 +523,7 @@ final class AggregateWriteEngine
         }
         $result = $adapter->execute($sql, $row);
 
-        if ($versionGuard !== '' && $result->rowCount === 0) {
-            throw new StaleAggregateException(sprintf(
-                'Optimistic-lock miss updating %s (pk %s, expected version %d): the row was modified concurrently or no longer exists. Re-read and retry.',
-                $metadata->tableName,
-                (string) $pkValue,
-                (int) $expectedVersion,
-            ));
-        }
+        WriteMiss::assertMatched($result->rowCount, 'updating', $metadata->tableName, $pkValue, $versionGuard !== '' ? (int) $expectedVersion : null);
 
         if ($metadata->versionProperty !== null) {
             return $this->withPropertyValue($resourceModel, $metadata->versionProperty, (int) $expectedVersion + 1);
@@ -585,10 +577,7 @@ final class AggregateWriteEngine
             $guards === [] ? '' : ' AND ' . implode(' AND ', $guards),
         );
         $result = $adapter->execute($sql, $params);
-
-        if ($expectedVersion !== null && $result->rowCount === 0) {
-            throw $this->staleDelete($metadata, $expectedVersion);
-        }
+        WriteMiss::assertMatched($result->rowCount, 'deleting', $metadata->tableName, $params['__pk'], $expectedVersion);
     }
 
     private function executeDelete(
@@ -628,10 +617,7 @@ final class AggregateWriteEngine
             $guards === [] ? '' : ' AND ' . implode(' AND ', $guards),
         );
         $result = $adapter->execute($sql, $params);
-
-        if ($expectedVersion !== null && $result->rowCount === 0) {
-            throw $this->staleDelete($metadata, $expectedVersion);
-        }
+        WriteMiss::assertMatched($result->rowCount, 'deleting', $metadata->tableName, $pkValue, $expectedVersion);
     }
 
     private function persistOwnedRelations(
@@ -902,15 +888,6 @@ final class AggregateWriteEngine
         }
 
         return (int) $expectedVersion;
-    }
-
-    private function staleDelete(ResourceModelMetadata $metadata, int $expectedVersion): StaleAggregateException
-    {
-        return new StaleAggregateException(sprintf(
-            'Optimistic-lock miss deleting %s at version %d: the row was modified concurrently or no longer exists. Re-read and retry.',
-            $metadata->tableName,
-            $expectedVersion,
-        ));
     }
 
     private function validateReferenceOnlyRelations(object $resourceModel, ResourceModelMetadata $metadata): void

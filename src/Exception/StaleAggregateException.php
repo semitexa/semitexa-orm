@@ -9,6 +9,6 @@ namespace Semitexa\Orm\Exception;
  * bumped the #[Version] column after this aggregate was read (lost-update
  * prevented), or the row no longer exists. Re-read and retry the operation.
  */
-final class StaleAggregateException extends \RuntimeException
+class StaleAggregateException extends \RuntimeException
 {
 }

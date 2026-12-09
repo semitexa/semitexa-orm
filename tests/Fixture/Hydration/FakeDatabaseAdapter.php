@@ -40,7 +40,8 @@ final class FakeDatabaseAdapter implements DatabaseAdapterInterface
 
         return new QueryResult(
             rows: $this->responsesBySql[$sql] ?? [],
-            rowCount: 0,
+            // verify:accept-test-change tk-orm-update-delete-of-gone-row-reports-success: an UPDATE or DELETE by pk that matches nothing now throws RowNotFoundException, so the fake reports the one row a real database would match
+            rowCount: preg_match('/^\s*(UPDATE|DELETE)\b/i', $sql) === 1 ? 1 : 0,
             lastInsertId: '0',
         );
     }

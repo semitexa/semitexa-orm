@@ -342,7 +342,11 @@ final class DomainRepository
         );
     }
 
-    /** @api */
+    /**
+     * @api
+     * @throws \Semitexa\Orm\Exception\StaleAggregateException when the row's #[Version] moved since it was read
+     * @throws \Semitexa\Orm\Exception\RowNotFoundException (a StaleAggregateException) when no row has that id: deleted, never written, or another tenant's
+     */
     public function update(object $domainModel): object
     {
         return $this->writeEngine->update(
@@ -354,7 +358,11 @@ final class DomainRepository
         );
     }
 
-    /** @api */
+    /**
+     * @api
+     * @throws \Semitexa\Orm\Exception\StaleAggregateException when the row's #[Version] moved since it was read
+     * @throws \Semitexa\Orm\Exception\RowNotFoundException (a StaleAggregateException) when no row has that id: deleted, never written, or another tenant's
+     */
     public function delete(object $domainModel): void
     {
         $this->writeEngine->delete(
