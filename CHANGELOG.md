@@ -5,6 +5,11 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Security
+- A value written into the SQL text itself (a raw fragment, a hand-built statement) no longer reaches the query recorder (Observatory traces) or the slow-query log as it was: quoted string literals are kept as `'?'`, while numbers, placeholders, identifiers and comments stay. A statement whose literal never closes is kept as its keyword and first table only. Only bindings were redacted before.
+
 ## 2026.12.09.0110 — 2026-12-09
 
 ### Fixed

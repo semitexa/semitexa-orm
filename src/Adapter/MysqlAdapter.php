@@ -91,9 +91,9 @@ class MysqlAdapter implements DialectAwareInterface, DatabaseAdapterInterface
         } finally {
             $milliseconds = (hrtime(true) - $start) / 1_000_000;
             if (QueryRecorder::isRecording()) {
-                QueryRecorder::record($sql, $params, $milliseconds);
+                QueryRecorder::record($sql, $params, $milliseconds, mysqlQuoting: true);
             }
-            SlowQueryLog::maybeLog($sql, $milliseconds);
+            SlowQueryLog::maybeLog($sql, $milliseconds, mysqlQuoting: true);
         }
     }
 
@@ -111,9 +111,9 @@ class MysqlAdapter implements DialectAwareInterface, DatabaseAdapterInterface
         } finally {
             $milliseconds = (hrtime(true) - $start) / 1_000_000;
             if (QueryRecorder::isRecording()) {
-                QueryRecorder::record($sql, [], $milliseconds);
+                QueryRecorder::record($sql, [], $milliseconds, mysqlQuoting: true);
             }
-            SlowQueryLog::maybeLog($sql, $milliseconds);
+            SlowQueryLog::maybeLog($sql, $milliseconds, mysqlQuoting: true);
         }
     }
 

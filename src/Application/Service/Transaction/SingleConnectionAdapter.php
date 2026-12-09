@@ -68,6 +68,15 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
      * engine this wrapper, which is no SqliteAdapter, so SQL that differs by dialect
      * asks here (orm-gap-1-repository-upsert).
      */
+    /**
+     * MySQL quoting rules for the recorded text ({@see \Semitexa\Orm\Adapter\SqlLiteralMask}):
+     * the dialect that quotes names with backticks reads `"…"` as a string.
+     */
+    private function quotesLikeMysql(): bool
+    {
+        return $this->dialect()->identifierQuote() === '`';
+    }
+
     public function driverName(): string
     {
         $driver = $this->connection->getAttribute(\PDO::ATTR_DRIVER_NAME);
@@ -98,9 +107,9 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
         } finally {
             $milliseconds = (hrtime(true) - $start) / 1_000_000;
             if (QueryRecorder::isRecording()) {
-                QueryRecorder::record($sql, $params, $milliseconds);
+                QueryRecorder::record($sql, $params, $milliseconds, $this->quotesLikeMysql());
             }
-            SlowQueryLog::maybeLog($sql, $milliseconds);
+            SlowQueryLog::maybeLog($sql, $milliseconds, $this->quotesLikeMysql());
         }
     }
 
@@ -164,9 +173,9 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
         } finally {
             $milliseconds = (hrtime(true) - $start) / 1_000_000;
             if (QueryRecorder::isRecording()) {
-                QueryRecorder::record($sql, [], $milliseconds);
+                QueryRecorder::record($sql, [], $milliseconds, $this->quotesLikeMysql());
             }
-            SlowQueryLog::maybeLog($sql, $milliseconds);
+            SlowQueryLog::maybeLog($sql, $milliseconds, $this->quotesLikeMysql());
         }
     }
 

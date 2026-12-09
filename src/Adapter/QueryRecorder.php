@@ -116,13 +116,19 @@ final class QueryRecorder
      * Record one executed query. A no-op unless recording, which is the state
      * every production process stays in.
      *
+     * The text is kept with its quoted literals masked ({@see SqlLiteralMask}):
+     * the log feeds traces, where only bindings went through redaction.
+     *
      * @param array<mixed> $params
+     * @param bool $mysqlQuoting the statement uses MySQL quoting rules
      */
-    public static function record(string $sql, array $params, float $timeMs): void
+    public static function record(string $sql, array $params, float $timeMs, bool $mysqlQuoting = false): void
     {
         if (!self::$recording) {
             return;
         }
+
+        $sql = SqlLiteralMask::mask($sql, $mysqlQuoting);
 
         self::$log[] = ['sql' => $sql, 'params' => $params, 'timeMs' => $timeMs];
 
