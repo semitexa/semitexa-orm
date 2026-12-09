@@ -5,7 +5,7 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.09.0946 — 2026-12-09
 
 ### Fixed
 - `orm:seed` no longer overwrites a row that already holds a seed row's value under another unique index. On MySQL, `ON DUPLICATE KEY UPDATE` fired on that key and replaced the user's row, reported as an insert; on SQLite the batch threw. Both now refuse the batch before writing anything, naming the table, the index, the seed row and the row it would have overwritten.
