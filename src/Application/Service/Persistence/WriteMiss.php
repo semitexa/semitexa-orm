@@ -11,8 +11,9 @@ use Semitexa\Orm\Exception\StaleAggregateException;
  * What an UPDATE or DELETE by primary key that matched no row means.
  *
  * With a #[Version] guard: the row changed since it was read, or is gone.
- * Without one: it is gone, was never written, or is another tenant's (a
- * tenant guard narrows the WHERE). The count is of rows MATCHED on both
+ * Without one: it is gone or was never written. A tenant-scoped write never
+ * gets here with a missing row: assertTargetWithinTenantScope refuses it first
+ * with TenantScopeViolationException, which hides whether the row exists. The count is of rows MATCHED on both
  * drivers: SQLite counts them, and the ORM's MySQL connections set
  * ATTR_FOUND_ROWS, so an UPDATE writing the stored values is not a miss.
  */
@@ -29,7 +30,7 @@ final class WriteMiss
         }
 
         throw new RowNotFoundException(sprintf(
-            'No row to %s in %s: pk %s matched nothing. It was deleted, never written, or is outside the current tenant.',
+            'No row to %s in %s: pk %s matched nothing. It was deleted or never written.',
             $verb === 'updating' ? 'update' : 'delete',
             $table,
             self::show($pk),

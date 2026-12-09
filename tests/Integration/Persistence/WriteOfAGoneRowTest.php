@@ -13,6 +13,9 @@ use Semitexa\Orm\Exception\RowNotFoundException;
 use Semitexa\Orm\Exception\StaleAggregateException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Tests\Fixture\Metadata\ValidCategoryResourceModel;
+use Semitexa\Orm\Tests\Fixture\Persistence\KeyOnly;
+use Semitexa\Orm\Tests\Fixture\Persistence\KeyOnlyMapper;
+use Semitexa\Orm\Tests\Fixture\Persistence\KeyOnlyResourceModel;
 use Semitexa\Orm\Tests\Fixture\Persistence\PersistableCategoryDomainModel;
 use Semitexa\Orm\Tests\Fixture\Persistence\PersistableCategoryMapper;
 use Semitexa\Orm\Tests\Support\RequiresDatabase;
@@ -32,7 +35,8 @@ final class WriteOfAGoneRowTest extends TestCase
 
     private ?OrmManager $orm = null;
 
-    private bool $created = false;
+    /** The table this test created, and so may drop. */
+    private ?string $table = null;
 
     /** @return iterable<string, array{string}> */
     public static function drivers(): iterable
@@ -45,8 +49,8 @@ final class WriteOfAGoneRowTest extends TestCase
     {
         if ($this->orm !== null) {
             try {
-                if ($this->created) {
-                    $this->orm->getAdapter()->execute('DROP TABLE categories');
+                if ($this->table !== null) {
+                    $this->orm->getAdapter()->execute('DROP TABLE ' . $this->table);
                 }
             } finally {
                 $this->orm->shutdown();
@@ -89,15 +93,33 @@ final class WriteOfAGoneRowTest extends TestCase
         self::assertSame(0, (int) $count, 'the failed update wrote nothing back');
     }
 
-    private function ownTheTable(string $driver): OrmManager
+    #[Test]
+    #[DataProvider('drivers')]
+    public function an_update_with_no_column_to_write_still_needs_its_row(string $driver): void
+    {
+        $orm = $this->ownTheTable($driver, 'key_only_tags', 'CREATE TABLE key_only_tags (id VARCHAR(36) PRIMARY KEY)');
+        $engine = $orm->getAggregateWriteEngine();
+        $registry = new MapperRegistry();
+        $registry->build(mapperClasses: [KeyOnlyMapper::class], domainModelClasses: [KeyOnly::class]);
+
+        $saved = $engine->insert(new KeyOnly(''), KeyOnlyResourceModel::class, $registry);
+        self::assertInstanceOf(KeyOnly::class, $saved);
+        $engine->update($saved, KeyOnlyResourceModel::class, $registry);
+
+        $this->expectException(RowNotFoundException::class);
+        $this->expectExceptionMessage('No row to update in key_only_tags');
+        $engine->update(new KeyOnly('00000000-0000-7000-8000-000000000000'), KeyOnlyResourceModel::class, $registry);
+    }
+
+    private function ownTheTable(string $driver, string $table = 'categories', ?string $create = null): OrmManager
     {
         $this->orm = $driver === 'sqlite'
             ? new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true))
             : self::mysqlOrm('the matched-rows count on MySQL needs ATTR_FOUND_ROWS');
         // CREATE without IF NOT EXISTS: a categories table that is not this
         // test's fails it instead of being written to or dropped.
-        $this->orm->getAdapter()->execute('CREATE TABLE categories (id VARCHAR(36) PRIMARY KEY, name VARCHAR(255) NOT NULL)');
-        $this->created = true;
+        $this->orm->getAdapter()->execute($create ?? 'CREATE TABLE categories (id VARCHAR(36) PRIMARY KEY, name VARCHAR(255) NOT NULL)');
+        $this->table = $table;
 
         return $this->orm;
     }

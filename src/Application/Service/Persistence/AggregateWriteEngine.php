@@ -502,6 +502,17 @@ final class AggregateWriteEngine
         ));
 
         if ($row === []) {
+            // Nothing to write, yet a gone row is still a miss (review, orm#138).
+            // A tenant-scoped write was already checked: assertTargetWithinTenantScope.
+            if ($tenantColumn === null) {
+                $found = $adapter->execute(sprintf(
+                    'SELECT 1 FROM %s WHERE %s = :__pk LIMIT 1',
+                    SqlIdentifier::quote($metadata->tableName),
+                    SqlIdentifier::quote($pkColumn),
+                ), ['__pk' => $pkValue]);
+                WriteMiss::assertMatched(count($found->rows), 'updating', $metadata->tableName, $pkValue, null);
+            }
+
             return $resourceModel;
         }
 
