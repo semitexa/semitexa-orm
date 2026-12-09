@@ -210,7 +210,8 @@ final class SeedingTest extends TestCase
     #[Test]
     public function on_mysql_a_code_that_differs_only_in_case_is_the_same_key(): void
     {
-        [$orm, $db] = $this->ownTheRolesTable('mysql', 'seeding_test_coded', 'code VARCHAR(20) NOT NULL UNIQUE');
+        // The collation said, not inherited: a database whose default is _bin keeps the two apart (review, orm#135).
+        [$orm, $db] = $this->ownTheRolesTable('mysql', 'seeding_test_coded', 'code VARCHAR(20) COLLATE utf8mb4_general_ci NOT NULL UNIQUE');
         try {
             $db->execute("INSERT INTO seeding_test_coded (id, name, code) VALUES ('u7', 'user-made row', 'ADMIN')");
 
@@ -224,6 +225,89 @@ final class SeedingTest extends TestCase
             self::assertSame('user-made row', $db->query("SELECT name FROM seeding_test_coded WHERE id = 'u7'")->fetchAll()[0]['name']);
         } finally {
             $db->execute('DROP TABLE IF EXISTS seeding_test_coded');
+            $orm?->shutdown();
+        }
+    }
+
+    /** review, orm#135: one seed row owning the code did not exempt another seed row that collides on it. */
+    #[Test]
+    #[DataProvider('drivers')]
+    public function a_batch_with_the_owner_and_another_row_on_its_code_is_refused(string $driver): void
+    {
+        [$orm, $db] = $this->ownTheRolesTable($driver, 'seeding_test_coded', 'code VARCHAR(20) NOT NULL UNIQUE');
+        try {
+            $db->execute("INSERT INTO seeding_test_coded (id, name, code) VALUES ('u7', 'user-made row', 'ADMIN')");
+
+            try {
+                (new SmartUpsert($db))->upsert([
+                    new SeedingCodedModel(id: 'u7', name: 'own', code: 'ADMIN'),
+                    new SeedingCodedModel(id: 's-x', name: 'seed', code: 'ADMIN'),
+                ]);
+                self::fail('the seed must be refused');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('id = u7', $e->getMessage());
+            }
+
+            self::assertSame('user-made row', $db->query("SELECT name FROM seeding_test_coded WHERE id = 'u7'")->fetchAll()[0]['name']);
+        } finally {
+            $db->execute('DROP TABLE IF EXISTS seeding_test_coded');
+            $orm?->shutdown();
+        }
+    }
+
+    /** review, orm#135: a row skipped for a NULL in the index left its binding behind, and PDO refused the batch. */
+    #[Test]
+    #[DataProvider('drivers')]
+    public function a_seed_row_with_a_null_in_the_index_is_skipped_by_the_check(string $driver): void
+    {
+        [$orm, $db] = $this->ownTheRolesTable($driver, 'seeding_test_localized', 'locale VARCHAR(5) NOT NULL, code VARCHAR(20) NULL, UNIQUE (locale, code)');
+        try {
+            $stats = (new SmartUpsert($db))->upsert([
+                new SeedingLocalizedModel(id: 'a', name: 'A', locale: 'en', code: null),
+                new SeedingLocalizedModel(id: 'b', name: 'B', locale: 'en', code: 'ADMIN'),
+            ]);
+
+            self::assertSame(2, $stats['inserted']);
+        } finally {
+            $db->execute('DROP TABLE IF EXISTS seeding_test_localized');
+            $orm?->shutdown();
+        }
+    }
+
+    /** review, orm#135: one OR term per seed row passed SQLite's expression depth (1000) at 1100 rows. */
+    #[Test]
+    public function a_large_batch_is_checked_in_chunks(): void
+    {
+        [, $db] = $this->ownTheRolesTable('sqlite', 'seeding_test_coded', 'code VARCHAR(20) NOT NULL UNIQUE');
+        $rows = [];
+        for ($i = 0; $i < 1100; $i++) {
+            $rows[] = new SeedingCodedModel(id: 's' . $i, name: 'N', code: 'C' . $i);
+        }
+
+        self::assertSame(1100, (new SmartUpsert($db))->upsert($rows)['inserted']);
+
+        // The last chunk is checked too: a collision in row 1050 is refused.
+        $db->execute("INSERT INTO seeding_test_coded (id, name, code) VALUES ('u', 'user', 'LATE')");
+        $rows[1050] = new SeedingCodedModel(id: 's1050', name: 'N', code: 'LATE');
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('id = u ');
+        (new SmartUpsert($db))->upsert($rows);
+    }
+
+    /** review, orm#135: on a case-insensitive key 'U7' is the row 'u7', and re-seeding it is no collision. */
+    #[Test]
+    public function on_mysql_a_key_that_differs_only_in_case_is_the_same_row(): void
+    {
+        [$orm, $db] = $this->ownTheRolesTable('mysql', 'seeding_test_ci', 'code VARCHAR(20) COLLATE utf8mb4_general_ci NOT NULL UNIQUE');
+        try {
+            $db->execute('ALTER TABLE seeding_test_ci MODIFY id VARCHAR(36) COLLATE utf8mb4_general_ci NOT NULL');
+            $db->execute("INSERT INTO seeding_test_ci (id, name, code) VALUES ('u7', 'user-made row', 'ADMIN')");
+
+            (new SmartUpsert($db))->upsert([new SeedingCiModel(id: 'U7', name: 'renamed', code: 'ADMIN')]);
+
+            self::assertSame('renamed', $db->query("SELECT name FROM seeding_test_ci WHERE id = 'u7'")->fetchAll()[0]['name']);
+        } finally {
+            $db->execute('DROP TABLE IF EXISTS seeding_test_ci');
             $orm?->shutdown();
         }
     }
@@ -265,6 +349,38 @@ final class SeedingTest extends TestCase
 #[FromTable(name: 'seeding_test_coded')]
 #[Index(columns: 'code', unique: true)]
 final readonly class SeedingCodedModel
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'manual')]
+        #[Column(type: MySqlType::Varchar, length: 36)]
+        public string $id,
+        #[Column(type: MySqlType::Varchar, length: 64)]
+        public string $name,
+        #[Column(type: MySqlType::Varchar, length: 20)]
+        public string $code,
+    ) {}
+}
+
+#[FromTable(name: 'seeding_test_localized')]
+#[Index(columns: ['locale', 'code'], unique: true)]
+final readonly class SeedingLocalizedModel
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'manual')]
+        #[Column(type: MySqlType::Varchar, length: 36)]
+        public string $id,
+        #[Column(type: MySqlType::Varchar, length: 64)]
+        public string $name,
+        #[Column(type: MySqlType::Varchar, length: 5)]
+        public string $locale,
+        #[Column(type: MySqlType::Varchar, length: 20, nullable: true)]
+        public ?string $code = null,
+    ) {}
+}
+
+#[FromTable(name: 'seeding_test_ci')]
+#[Index(columns: 'code', unique: true)]
+final readonly class SeedingCiModel
 {
     public function __construct(
         #[PrimaryKey(strategy: 'manual')]

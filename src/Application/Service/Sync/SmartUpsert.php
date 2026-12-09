@@ -19,6 +19,9 @@ class SmartUpsert
      */
     private const KEPT_ON_UPDATE = ['created_at'];
 
+    /** Seed rows per guard query: an OR of each is one expression term (SQLite: at most 1000 deep). */
+    private const GUARD_CHUNK = 200;
+
     private ResourceModelHydrator $hydrator;
 
     public function __construct(
@@ -246,6 +249,9 @@ class SmartUpsert
      * primary key, and refuse the whole batch naming them. Nothing is written,
      * on either database, and the message is the same.
      *
+     * A check, not a lock: a row another writer inserts between this check and
+     * the write is still overwritten on MySQL, as it was before the check.
+     *
      * @param class-string $resourceClass
      * @param array<int, array<string, mixed>> $rows
      */
@@ -258,59 +264,68 @@ class SmartUpsert
                 continue;
             }
 
-            $where = [];
-            $params = [];
-            foreach ($rows as $i => $row) {
-                $match = [];
-                foreach ($columns as $j => $column) {
-                    $value = $row[$column] ?? null;
-                    if ($value === null) {
-                        // A unique index lets NULLs repeat: this row cannot collide on it.
-                        continue 2;
+            // The database decides both questions, under its own collations:
+            // does a row hold these values ('admin' finds 'ADMIN' on a
+            // case-insensitive column), and is it another row than the seed's
+            // own ('U7' is 'u7' on a case-insensitive key). So every match it
+            // returns is a row the write would overwrite (review, orm#135).
+            // In chunks: SQLite refuses an expression deeper than 1000 terms.
+            foreach (array_chunk($rows, self::GUARD_CHUNK) as $chunk) {
+                $where = [];
+                $params = [];
+                foreach ($chunk as $i => $row) {
+                    $match = [];
+                    $bound = [];
+                    foreach ($columns as $j => $column) {
+                        $value = $row[$column] ?? null;
+                        if ($value === null) {
+                            // A unique index lets NULLs repeat: this row cannot
+                            // collide on it, and binds nothing (PDO refuses an unused one).
+                            continue 2;
+                        }
+                        $match[] = SqlIdentifier::quote($column, $quoteChar) . " = :u{$i}_{$j}";
+                        $bound["u{$i}_{$j}"] = $value;
                     }
-                    $match[] = SqlIdentifier::quote($column, $quoteChar) . " = :u{$i}_{$j}";
-                    $params["u{$i}_{$j}"] = $value;
+                    $match[] = SqlIdentifier::quote($pkColumn, $quoteChar) . " <> :p{$i}";
+                    $bound["p{$i}"] = $row[$pkColumn];
+                    $where[] = '(' . implode(' AND ', $match) . ')';
+                    $params += $bound;
                 }
-                $where[] = '(' . implode(' AND ', $match) . ')';
-            }
-            if ($where === []) {
-                continue;
-            }
+                if ($where === []) {
+                    continue;
+                }
 
-            $existing = $this->adapter->execute(sprintf(
-                'SELECT %s FROM %s WHERE %s',
-                implode(', ', SqlIdentifier::quoteAll(array_values(array_unique([$pkColumn, ...$columns])), $quoteChar)),
-                SqlIdentifier::quote($table, $quoteChar),
-                implode(' OR ', $where),
-            ), $params)->rows;
+                $found = $this->adapter->execute(sprintf(
+                    'SELECT %s FROM %s WHERE %s LIMIT 1',
+                    implode(', ', SqlIdentifier::quoteAll(array_values(array_unique([$pkColumn, ...$columns])), $quoteChar)),
+                    SqlIdentifier::quote($table, $quoteChar),
+                    implode(' OR ', $where),
+                ), $params)->rows[0] ?? null;
+                if ($found === null) {
+                    continue;
+                }
 
-            foreach ($existing as $found) {
-                // The database matched it, under its own collation: 'admin'
-                // finds 'ADMIN' on a case-insensitive column. Pair it with the
-                // seed rows it matches loosely, or with all of them.
-                $candidates = array_values(array_filter($rows, static fn (array $row): bool => self::sameValues($row, $found, $columns)));
-                $candidates = $candidates === [] ? $rows : $candidates;
-                $foundKey = self::show($found[$pkColumn] ?? null);
-                foreach ($candidates as $candidate) {
-                    if (self::show($candidate[$pkColumn] ?? null) === $foundKey) {
-                        continue 2;
+                // Only to name it: the seed row whose values it holds.
+                $row = $chunk[0];
+                foreach ($chunk as $candidate) {
+                    if (self::sameValues($candidate, $found, $columns)) {
+                        $row = $candidate;
+                        break;
                     }
                 }
 
-                foreach ($candidates as $row) {
-                    throw new \RuntimeException(sprintf(
-                        'Seed refused for table %s: the seed row %s = %s has (%s) = (%s), which the existing row %s = %s already holds under the unique index (%s). '
-                        . 'Writing it would overwrite that row on MySQL (and fail on SQLite); nothing was written. Change the seed\'s key or values, or remove the existing row.',
-                        $table,
-                        $pkColumn,
-                        self::show($row[$pkColumn] ?? null),
-                        implode(', ', $columns),
-                        implode(', ', array_map(static fn (string $c): string => self::show($row[$c] ?? null), $columns)),
-                        $pkColumn,
-                        self::show($found[$pkColumn] ?? null),
-                        implode(', ', $columns),
-                    ));
-                }
+                throw new \RuntimeException(sprintf(
+                    'Seed refused for table %s: the seed row %s = %s has (%s) = (%s), which the existing row %s = %s already holds under the unique index (%s). '
+                    . 'Writing it would overwrite that row on MySQL (and fail on SQLite); nothing was written. Change the seed\'s key or values, or remove the existing row.',
+                    $table,
+                    $pkColumn,
+                    self::show($row[$pkColumn] ?? null),
+                    implode(', ', $columns),
+                    implode(', ', array_map(static fn (string $c): string => self::show($row[$c] ?? null), $columns)),
+                    $pkColumn,
+                    self::show($found[$pkColumn] ?? null),
+                    implode(', ', $columns),
+                ));
             }
         }
     }
