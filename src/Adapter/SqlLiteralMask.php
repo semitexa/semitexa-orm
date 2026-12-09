@@ -36,11 +36,52 @@ final class SqlLiteralMask
      *                    next character inside a literal. Otherwise standard
      *                    SQL: `"…"` is an identifier when it is a plain name
      *                    (anything else is masked: SQLite falls back to a
-     *                    literal for a name no column has) and a backslash is
-     *                    text.
+     *                    literal for a name no column has), `[…]` is an
+     *                    identifier, and a backslash is text.
+     *
+     * Fail-closed where the text alone cannot tell: whether a MySQL backslash
+     * escapes depends on the session's NO_BACKSLASH_ESCAPES, which the
+     * statement does not say. A statement with a backslash is scanned both
+     * ways; when the two readings put the literals in different places, only
+     * the keyword and table of the part they agree on are kept.
+     *
+     * Known limit: SQLite also reads a double-quoted PLAIN name as a string
+     * when no column has it (`WHERE k = "hunter2"`). That one is kept, since
+     * it is also how every name in a SQLite statement is quoted; SQLite
+     * documents the fallback as a misfeature, and the ORM never writes it.
      */
     public static function mask(string $sql, bool $mysql = false): string
     {
+        if (!$mysql || !str_contains($sql, '\\')) {
+            $masked = self::scan($sql, $mysql, $mysql, $closed);
+
+            return $closed ? $masked : self::outline($masked);
+        }
+
+        $escaping = self::scan($sql, true, true, $escapingClosed);
+        $literal = self::scan($sql, true, false, $literalClosed);
+        if ($escaping === $literal && $escapingClosed && $literalClosed) {
+            return $escaping;
+        }
+
+        $agreed = 0;
+        $limit = min(strlen($escaping), strlen($literal));
+        while ($agreed < $limit && $escaping[$agreed] === $literal[$agreed]) {
+            $agreed++;
+        }
+
+        return self::outline(substr($escaping, 0, $agreed));
+    }
+
+    /**
+     * The masked text, up to the open quote of a literal that never closes
+     * ($closed false then).
+     *
+     * @param-out bool $closed
+     */
+    private static function scan(string $sql, bool $mysql, bool $backslashEscapes, ?bool &$closed = null): string
+    {
+        $closed = true;
         $out = '';
         $length = strlen($sql);
         $i = 0;
@@ -76,7 +117,7 @@ final class SqlLiteralMask
             }
 
             $isLiteral = $c === "'" || $mysql && $c === '"';
-            $isIdentifier = $c === '`' || !$mysql && $c === '"';
+            $isIdentifier = $c === '`' || !$mysql && ($c === '"' || $c === '[');
 
             if (!$isLiteral && !$isIdentifier) {
                 $out .= $c;
@@ -84,17 +125,19 @@ final class SqlLiteralMask
                 continue;
             }
 
-            $end = self::closingQuote($sql, $i, $isLiteral && $mysql);
+            $end = self::closingQuote($sql, $i, $isLiteral && $backslashEscapes);
             if ($end === null) {
-                // The masked prefix: an earlier, closed literal must not be
-                // read back out of the raw text as the "table".
-                return self::outline($out);
+                // The masked prefix only: an earlier, closed literal must not
+                // be read back out of the raw text as the "table".
+                $closed = false;
+
+                return $out;
             }
 
             $token = substr($sql, $i, $end - $i + 1);
             // SQLite takes a double-quoted string as a literal when no column
             // has that name, so only a plain name is kept as an identifier.
-            if ($isIdentifier && $c === '"' && preg_match('/^"[A-Za-z_][A-Za-z0-9_]*"$/', $token) !== 1) {
+            if ($isIdentifier && $c !== '`' && preg_match('/^["\[][A-Za-z_][A-Za-z0-9_]*["\]]$/', $token) !== 1) {
                 $isLiteral = true;
             }
 
@@ -116,7 +159,9 @@ final class SqlLiteralMask
      */
     private static function closingQuote(string $sql, int $start, bool $backslashEscapes): ?int
     {
-        $quote = $sql[$start];
+        // A SQLite `[name]` closes on `]` and has no escape for it.
+        $bracket = $sql[$start] === '[';
+        $quote = $bracket ? ']' : $sql[$start];
         $length = strlen($sql);
 
         for ($i = $start + 1; $i < $length; $i++) {
@@ -127,7 +172,7 @@ final class SqlLiteralMask
             if ($sql[$i] !== $quote) {
                 continue;
             }
-            if (($sql[$i + 1] ?? '') === $quote) {
+            if (!$bracket && ($sql[$i + 1] ?? '') === $quote) {
                 $i++;
                 continue;
             }

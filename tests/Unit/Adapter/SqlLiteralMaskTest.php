@@ -21,14 +21,44 @@ use Semitexa\Orm\Application\Service\Transaction\SingleConnectionAdapter;
  */
 final class SqlLiteralMaskTest extends TestCase
 {
+    /** @var array<string, mixed> process-global state as the test found it */
+    private array $before = [];
+
+    protected function setUp(): void
+    {
+        $this->before = [
+            'env' => getenv('DB_SLOW_QUERY_MS'),
+            'logger' => self::statics(StaticLoggerBridge::class),
+            'recorder' => self::statics(QueryRecorder::class),
+            'slow' => self::statics(SlowQueryLog::class),
+        ];
+    }
+
     protected function tearDown(): void
     {
-        for ($i = 0; $i < 5; $i++) {
-            QueryRecorder::stop();
+        $env = $this->before['env'];
+        is_string($env) ? putenv('DB_SLOW_QUERY_MS=' . $env) : putenv('DB_SLOW_QUERY_MS');
+        foreach (['logger' => StaticLoggerBridge::class, 'recorder' => QueryRecorder::class, 'slow' => SlowQueryLog::class] as $key => $class) {
+            $saved = $this->before[$key];
+            self::assertIsArray($saved);
+            foreach ($saved as $name => $value) {
+                (new \ReflectionProperty($class, (string) $name))->setValue(null, $value);
+            }
         }
-        StaticLoggerBridge::reset();
-        putenv('DB_SLOW_QUERY_MS');
-        SlowQueryLog::resetForTests();
+    }
+
+    /**
+     * @param class-string $class
+     * @return array<string, mixed>
+     */
+    private static function statics(string $class): array
+    {
+        $values = [];
+        foreach ((new \ReflectionClass($class))->getProperties(\ReflectionProperty::IS_STATIC) as $property) {
+            $values[$property->getName()] = $property->getValue();
+        }
+
+        return $values;
     }
 
     /** @return iterable<string, array{string, bool, string}> */
@@ -44,10 +74,26 @@ final class SqlLiteralMaskTest extends TestCase
             false,
             "UPDATE notes SET body = '?' WHERE id = :id",
         ];
-        yield 'MySQL: a backslash-escaped quote stays inside its literal' => [
-            "SELECT 1 FROM t WHERE a = 'x\\'still secret' AND b = ?",
+        yield 'MySQL: a backslash that cannot change the literals is read either way' => [
+            "SELECT 1 FROM t WHERE a = 'C:\\\\dir' AND b = ?",
             true,
             "SELECT 1 FROM t WHERE a = '?' AND b = ?",
+        ];
+        // verify:accept-test-change a backslash-escaped quote now reads two ways (NO_BACKSLASH_ESCAPES), so the statement is outlined, fail-closed (CodeRabbit, orm#134)
+        yield 'MySQL: a backslash-escaped quote is outlined, the session may not escape' => [
+            "SELECT 1 FROM t WHERE a = 'x\\'still secret' AND b = ?",
+            true,
+            'SELECT t /* not shown: a quoted literal is not closed */',
+        ];
+        yield 'MySQL with NO_BACKSLASH_ESCAPES: the two readings disagree, nothing after is kept' => [
+            "SELECT 'a\\', 'sk_live_abc' -- 'closing quote",
+            true,
+            'SELECT /* not shown: a quoted literal is not closed */',
+        ];
+        yield 'SQLite: a bracket name is an identifier, an apostrophe in it opens nothing' => [
+            "SELECT 1 AS [a'b], 'sk_live_abc' AS [cd] FROM [t]",
+            false,
+            "SELECT 1 AS '?', '?' AS [cd] FROM [t]",
         ];
         yield 'MySQL: a double-quoted string is a literal' => [
             'SELECT * FROM `users` WHERE `token` = "abc"',
