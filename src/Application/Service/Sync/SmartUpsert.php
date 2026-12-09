@@ -305,12 +305,17 @@ class SmartUpsert
                     continue;
                 }
 
-                // Only to name it: the seed row whose values it holds.
+                // Only to name it: a seed row whose values it holds under
+                // another key. With [u7/ADMIN, s-x/ADMIN] that is s-x, not the
+                // owner u7 (review, orm#135). The refusal itself is the database's.
                 $row = $chunk[0];
+                $foundKey = mb_strtolower(self::show($found[$pkColumn] ?? null));
                 foreach ($chunk as $candidate) {
                     if (self::sameValues($candidate, $found, $columns)) {
                         $row = $candidate;
-                        break;
+                        if (mb_strtolower(self::show($candidate[$pkColumn] ?? null)) !== $foundKey) {
+                            break;
+                        }
                     }
                 }
 

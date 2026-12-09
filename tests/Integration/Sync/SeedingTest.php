@@ -246,6 +246,7 @@ final class SeedingTest extends TestCase
                 self::fail('the seed must be refused');
             } catch (\RuntimeException $e) {
                 self::assertStringContainsString('id = u7', $e->getMessage());
+                self::assertStringContainsString('seed row id = s-x', $e->getMessage(), 'the colliding seed row is named, not the owner');
             }
 
             self::assertSame('user-made row', $db->query("SELECT name FROM seeding_test_coded WHERE id = 'u7'")->fetchAll()[0]['name']);
