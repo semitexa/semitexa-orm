@@ -256,6 +256,25 @@ final class SeedingTest extends TestCase
         }
     }
 
+    /** review, orm#135: on a case-sensitive key 'U7' is another row, and it is the seed row named. */
+    #[Test]
+    public function the_seed_row_named_is_the_one_the_database_pairs(): void
+    {
+        [, $db] = $this->ownTheRolesTable('sqlite', 'seeding_test_coded', 'code VARCHAR(20) NOT NULL UNIQUE');
+        $db->execute("INSERT INTO seeding_test_coded (id, name, code) VALUES ('u7', 'user-made row', 'ADMIN')");
+
+        try {
+            (new SmartUpsert($db))->upsert([
+                new SeedingCodedModel(id: 'u7', name: 'own', code: 'ADMIN'),
+                new SeedingCodedModel(id: 'U7', name: 'seed', code: 'ADMIN'),
+            ]);
+            self::fail('the seed must be refused');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('seed row id = U7', $e->getMessage());
+            self::assertStringContainsString('existing row id = u7', $e->getMessage());
+        }
+    }
+
     /** review, orm#135: a row skipped for a NULL in the index left its binding behind, and PDO refused the batch. */
     #[Test]
     #[DataProvider('drivers')]

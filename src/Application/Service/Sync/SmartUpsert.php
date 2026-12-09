@@ -305,17 +305,29 @@ class SmartUpsert
                     continue;
                 }
 
-                // Only to name it: a seed row whose values it holds under
-                // another key. With [u7/ADMIN, s-x/ADMIN] that is s-x, not the
-                // owner u7 (review, orm#135). The refusal itself is the database's.
+                // To name it: the seed row the database pairs with that row,
+                // under the same rules as the check ('U7' is not 'u7' on a
+                // case-sensitive key). Asked one row at a time, on this error
+                // path only (review, orm#135).
                 $row = $chunk[0];
-                $foundKey = mb_strtolower(self::show($found[$pkColumn] ?? null));
                 foreach ($chunk as $candidate) {
-                    if (self::sameValues($candidate, $found, $columns)) {
-                        $row = $candidate;
-                        if (mb_strtolower(self::show($candidate[$pkColumn] ?? null)) !== $foundKey) {
-                            break;
+                    $match = [SqlIdentifier::quote($pkColumn, $quoteChar) . ' = :found', SqlIdentifier::quote($pkColumn, $quoteChar) . ' <> :own'];
+                    $bound = ['found' => $found[$pkColumn] ?? null, 'own' => $candidate[$pkColumn]];
+                    foreach ($columns as $j => $column) {
+                        if (($candidate[$column] ?? null) === null) {
+                            continue 2;
                         }
+                        $match[] = SqlIdentifier::quote($column, $quoteChar) . " = :c{$j}";
+                        $bound["c{$j}"] = $candidate[$column];
+                    }
+                    $paired = $this->adapter->execute(sprintf(
+                        'SELECT 1 AS paired FROM %s WHERE %s',
+                        SqlIdentifier::quote($table, $quoteChar),
+                        implode(' AND ', $match),
+                    ), $bound)->rows;
+                    if ($paired !== []) {
+                        $row = $candidate;
+                        break;
                     }
                 }
 
