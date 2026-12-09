@@ -6,6 +6,7 @@ namespace Semitexa\Orm\Tests\Unit\Persistence;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Exception\RowNotFoundException;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Application\Service\Mapping\MapperRegistry;
 use Semitexa\Orm\Application\Service\Persistence\ReplicationCapture;
@@ -105,7 +106,13 @@ final class ReplicationCaptureTest extends TestCase
     #[Test]
     public function an_update_of_a_row_that_is_not_there_captures_nothing(): void
     {
-        $this->orm->getAggregateWriteEngine()->update(new ReplicatedNote('00000000-0000-7000-8000-000000000000', 't', 'b'), ReplicatedNoteResourceModel::class, $this->registry());
+        // verify:accept-test-change tk-orm-update-delete-of-gone-row-reports-success: an update of a missing row now throws RowNotFoundException; what this test guards, nothing captured, is still asserted after it
+        try {
+            $this->orm->getAggregateWriteEngine()->update(new ReplicatedNote('00000000-0000-7000-8000-000000000000', 't', 'b'), ReplicatedNoteResourceModel::class, $this->registry());
+            self::fail('an update of a row that is not there must say so');
+        } catch (RowNotFoundException $e) {
+            self::assertStringContainsString('replicated_notes', $e->getMessage());
+        }
 
         self::assertSame([], $this->capture->changes);
     }
@@ -182,7 +189,10 @@ final class ReplicationCaptureTest extends TestCase
 
     private function rowsIn(string $table): int
     {
-        return (int) $this->orm->getAdapter()->query("SELECT COUNT(*) AS c FROM {$table}")->rows[0]['c'];
+        $count = $this->orm->getAdapter()->query("SELECT COUNT(*) AS c FROM {$table}")->rows[0]['c'] ?? null;
+        self::assertIsNumeric($count);
+
+        return (int) $count;
     }
 
     private function registry(): MapperRegistry

@@ -342,7 +342,12 @@ final class DomainRepository
         );
     }
 
-    /** @api */
+    /**
+     * @api
+     * @throws \Semitexa\Orm\Exception\StaleAggregateException when the row's #[Version] moved since it was read
+     * @throws \Semitexa\Orm\Exception\RowNotFoundException (a StaleAggregateException) when no row has that id (deleted or never written)
+     * @throws \Semitexa\Orm\Exception\TenantScopeViolationException instead, for a tenant-scoped resource: missing and another tenant's read the same
+     */
     public function update(object $domainModel): object
     {
         return $this->writeEngine->update(
@@ -354,7 +359,12 @@ final class DomainRepository
         );
     }
 
-    /** @api */
+    /**
+     * @api
+     * @throws \Semitexa\Orm\Exception\StaleAggregateException when the row's #[Version] moved since it was read
+     * @throws \Semitexa\Orm\Exception\RowNotFoundException (a StaleAggregateException) when no row has that id (deleted or never written)
+     * @throws \Semitexa\Orm\Exception\TenantScopeViolationException instead, for a tenant-scoped resource: missing and another tenant's read the same
+     */
     public function delete(object $domainModel): void
     {
         $this->writeEngine->delete(
