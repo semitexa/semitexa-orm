@@ -57,15 +57,14 @@ final class NestedEagerLoadingTest extends TestCase
         $loader->loadRelations($orders, NelOrderFixture::class, ['items.product']);
 
         $itemsOfFirst = $this->relationValue($orders[0], 'items');
+        self::assertIsArray($itemsOfFirst);
         self::assertCount(2, $itemsOfFirst);
-
-        $product = $this->relationValue($itemsOfFirst[0], 'product');
-        self::assertInstanceOf(NelProductFixture::class, $product);
-        self::assertSame('Widget', $product->title);
+        self::assertSame('Widget', $this->productTitle($itemsOfFirst[0] ?? null));
 
         $itemsOfSecond = $this->relationValue($orders[1], 'items');
+        self::assertIsArray($itemsOfSecond);
         self::assertCount(1, $itemsOfSecond);
-        self::assertSame('Widget', $this->relationValue($itemsOfSecond[0], 'product')->title);
+        self::assertSame('Widget', $this->productTitle($itemsOfSecond[0] ?? null));
     }
 
     #[Test]
@@ -84,6 +83,47 @@ final class NestedEagerLoadingTest extends TestCase
         // loaded items) — 2 total, regardless of row counts.
         $loader->loadRelations($orders, NelOrderFixture::class, ['items.product']);
         self::assertSame(2, $counting->executes);
+    }
+
+    /**
+     * One IN list for every parent failed past the driver's placeholder limit
+     * and slowed with the square of its length
+     * (tk-orm-relation-loader-in-list-has-no-chunking): the loader sends one
+     * query per chunk, and the result is the one a single list gave.
+     */
+    #[Test]
+    public function parents_past_the_chunk_size_load_in_chunks_with_the_same_result(): void
+    {
+        $counting = new CountingAdapter($this->orm->getAdapter());
+        $hydrator = new ResourceModelHydrator();
+        $loader = new ResourceModelRelationLoader($counting, $hydrator, null, 1);
+
+        $orders = array_map(
+            fn (array $row): object => $hydrator->hydrate($row, NelOrderFixture::class),
+            $this->orm->getAdapter()->query('SELECT * FROM nel_orders ORDER BY id')->rows,
+        );
+
+        $loader->loadRelations($orders, NelOrderFixture::class, ['items.product']);
+
+        // Two orders, one per items query; two distinct products, one per products query.
+        self::assertSame(4, $counting->executes);
+        $itemsOfFirst = $this->relationValue($orders[0], 'items');
+        self::assertIsArray($itemsOfFirst);
+        self::assertCount(2, $itemsOfFirst);
+        self::assertSame(['Widget', 'Gadget'], array_map($this->productTitle(...), $itemsOfFirst));
+        $itemsOfSecond = $this->relationValue($orders[1], 'items');
+        self::assertIsArray($itemsOfSecond);
+        self::assertCount(1, $itemsOfSecond);
+        self::assertSame('Widget', $this->productTitle($itemsOfSecond[0] ?? null));
+    }
+
+    private function productTitle(mixed $item): string
+    {
+        self::assertIsObject($item);
+        $product = $this->relationValue($item, 'product');
+        self::assertInstanceOf(NelProductFixture::class, $product);
+
+        return $product->title;
     }
 
     #[Test]
