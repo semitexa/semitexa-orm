@@ -34,7 +34,10 @@ final class SqlLiteralMask
      * @param bool $mysql MySQL quoting: `"…"` is a string literal (ANSI_QUOTES
      *                    off, the server default) and a backslash escapes the
      *                    next character inside a literal. Otherwise standard
-     *                    SQL: `"…"` is an identifier and a backslash is text.
+     *                    SQL: `"…"` is an identifier when it is a plain name
+     *                    (anything else is masked: SQLite falls back to a
+     *                    literal for a name no column has) and a backslash is
+     *                    text.
      */
     public static function mask(string $sql, bool $mysql = false): string
     {
@@ -46,11 +49,21 @@ final class SqlLiteralMask
             $c = $sql[$i];
             $next = $sql[$i + 1] ?? '';
 
-            if ($c === '-' && $next === '-' || $mysql && $c === '#') {
+            // MySQL reads `--` as a comment only when whitespace (or the end)
+            // follows: `1--'x'` is 1 minus a string, and the string is masked.
+            if ($c === '-' && $next === '-' && (!$mysql || self::endsOrSpace($sql, $i + 2)) || $mysql && $c === '#') {
                 $end = strpos($sql, "\n", $i);
                 $end = $end === false ? $length : $end;
                 $out .= substr($sql, $i, $end - $i);
                 $i = $end;
+                continue;
+            }
+
+            // MySQL executes `/*! … */` and `/*+ … */`: their body is SQL and is
+            // scanned like the rest; the markers themselves are copied.
+            if ($mysql && $c === '/' && $next === '*' && in_array($sql[$i + 2] ?? '', ['!', '+'], true)) {
+                $out .= substr($sql, $i, 3);
+                $i += 3;
                 continue;
             }
 
@@ -73,14 +86,28 @@ final class SqlLiteralMask
 
             $end = self::closingQuote($sql, $i, $isLiteral && $mysql);
             if ($end === null) {
-                return self::outline(substr($sql, 0, $i));
+                // The masked prefix: an earlier, closed literal must not be
+                // read back out of the raw text as the "table".
+                return self::outline($out);
             }
 
-            $out .= $isLiteral ? "'?'" : substr($sql, $i, $end - $i + 1);
+            $token = substr($sql, $i, $end - $i + 1);
+            // SQLite takes a double-quoted string as a literal when no column
+            // has that name, so only a plain name is kept as an identifier.
+            if ($isIdentifier && $c === '"' && preg_match('/^"[A-Za-z_][A-Za-z0-9_]*"$/', $token) !== 1) {
+                $isLiteral = true;
+            }
+
+            $out .= $isLiteral ? "'?'" : $token;
             $i = $end + 1;
         }
 
         return $out;
+    }
+
+    private static function endsOrSpace(string $sql, int $at): bool
+    {
+        return $at >= strlen($sql) || ctype_space($sql[$at]) || ord($sql[$at]) < 32;
     }
 
     /**
@@ -112,8 +139,8 @@ final class SqlLiteralMask
     }
 
     /**
-     * The statement keyword and the first table named before the open quote;
-     * nothing from the quote on.
+     * The statement keyword and the first table named in the already-masked
+     * text before the open quote; nothing from the quote on.
      */
     private static function outline(string $sql): string
     {

@@ -12,6 +12,7 @@ use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Orm\Adapter\QueryRecorder;
 use Semitexa\Orm\Adapter\SlowQueryLog;
 use Semitexa\Orm\Adapter\SqlLiteralMask;
+use Semitexa\Orm\Application\Service\Transaction\SingleConnectionAdapter;
 
 /**
  * A value written into SQL text reached traces and the slow-query log as it
@@ -78,6 +79,26 @@ final class SqlLiteralMaskTest extends TestCase
             false,
             'SELECT users /* not shown: a quoted literal is not closed */',
         ];
+        yield 'a closed literal before the open one is not read back as the table' => [
+            "SELECT 'rotated from sk_live_abc123' AS note, 'oops",
+            false,
+            'SELECT /* not shown: a quoted literal is not closed */',
+        ];
+        yield 'MySQL: `--` with no space after is minus, not a comment' => [
+            "SELECT * FROM t WHERE x = 1--'sk-live-abc'",
+            true,
+            "SELECT * FROM t WHERE x = 1--'?'",
+        ];
+        yield 'MySQL: an executable comment is scanned as SQL' => [
+            "SELECT * FROM t WHERE 1 /*!50000 AND api_key = 'sk-live-abc' */ /*+ BKA(t) */",
+            true,
+            "SELECT * FROM t WHERE 1 /*!50000 AND api_key = '?' */ /*+ BKA(t) */",
+        ];
+        yield 'standard SQL: a double-quoted text that is not a plain name is masked' => [
+            'SELECT count(*) FROM t WHERE api_key = "sk-live-abc"',
+            false,
+            "SELECT count(*) FROM t WHERE api_key = '?'",
+        ];
         yield 'a table named after the open quote is not read from the literal' => [
             "INSERT INTO audit (note) VALUES ('FROM secrets",
             false,
@@ -116,6 +137,27 @@ final class SqlLiteralMaskTest extends TestCase
         $expected = "SELECT * FROM users WHERE token = '?' AND id = :id";
         self::assertSame([$expected], $seen);
         self::assertSame([['sql' => $expected, 'params' => ['id' => 1], 'timeMs' => 1.0]], QueryRecorder::drain());
+    }
+
+    #[Test]
+    public function a_transactions_connection_masks_by_its_own_driver(): void
+    {
+        QueryRecorder::start();
+        // SQLite reads "sk" as a string when no column has that name; MySQL
+        // always does. The same statement on a connection whose driver is
+        // MySQL is masked, on SQLite the plain name is kept as a name.
+        $sqlite = new \PDO('sqlite::memory:');
+        $mysql = new class ('sqlite::memory:') extends \PDO {
+            public function getAttribute(int $attribute): mixed
+            {
+                return $attribute === \PDO::ATTR_DRIVER_NAME ? 'mysql' : parent::getAttribute($attribute);
+            }
+        };
+
+        (new SingleConnectionAdapter($mysql, '8.0.0'))->query('SELECT "sk"');
+        (new SingleConnectionAdapter($sqlite, '3.45.0'))->query('SELECT "sk"');
+
+        self::assertSame(["SELECT '?'", 'SELECT "sk"'], array_column(QueryRecorder::drain(), 'sql'));
     }
 
     #[Test]
