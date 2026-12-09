@@ -347,22 +347,6 @@ class SmartUpsert
         }
     }
 
-    /**
-     * @param array<string, mixed> $a
-     * @param array<array-key, mixed> $b
-     * @param list<string> $columns
-     */
-    private static function sameValues(array $a, array $b, array $columns): bool
-    {
-        foreach ($columns as $column) {
-            if (mb_strtolower(rtrim(self::show($a[$column] ?? null))) !== mb_strtolower(rtrim(self::show($b[$column] ?? null)))) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     private static function show(mixed $value): string
     {
         return is_scalar($value) ? (string) $value : (string) json_encode($value);
