@@ -28,14 +28,20 @@ final class SqliteCheckThenWriteAcrossProcessesTest extends TestCase
 
     private int $savedHookFlags = 0;
 
+    /** Co\run()'s hook_flags option as found: null when none was ever set. */
+    private ?int $savedHookOption = null;
+
     // An earlier test in the suite leaves Swoole's runtime hooks on, and a
     // hooked proc_open() outside a coroutine is a fatal error ("API must be
     // called in the coroutine") that ends the whole run. Off for this test,
-    // restored after, as in PoolSwapBorrowGuardTest.
+    // and both settings restored after: the runtime flags, and Co\run()'s
+    // option, which enableCoroutine() overwrites (an explicit 0 stays 0).
     protected function setUp(): void
     {
         if (class_exists(\Swoole\Runtime::class)) {
             $this->savedHookFlags = \Swoole\Runtime::getHookFlags();
+            $option = \Swoole\Coroutine::getOptions()['hook_flags'] ?? null;
+            $this->savedHookOption = is_int($option) ? $option : null;
             \Swoole\Runtime::enableCoroutine(0);
         }
     }
@@ -44,9 +50,8 @@ final class SqliteCheckThenWriteAcrossProcessesTest extends TestCase
     {
         if (class_exists(\Swoole\Runtime::class)) {
             \Swoole\Runtime::enableCoroutine($this->savedHookFlags);
-            // A restored 0 is an explicit 0, after which no later Co\run()
-            // hooks: tell Co\run() to hook again.
-            \Swoole\Coroutine::set(['hook_flags' => $this->savedHookFlags ?: SWOOLE_HOOK_ALL]);
+            // No option set before means Co\run()'s default, which is HOOK_ALL.
+            \Swoole\Coroutine::set(['hook_flags' => $this->savedHookOption ?? SWOOLE_HOOK_ALL]);
         }
     }
 
