@@ -29,7 +29,12 @@ class UpdateQuery implements WhereCapableInterface
      *
      * @param array<string, mixed> $data Column name → value (must include PK)
      * @param string $pkColumn Primary key column name
-     * @return int the rows the database reports changed (MySQL: changed, not merely matched)
+     * @return int the rows the WHERE matched, changed or not, as on SQLite and
+     *             PostgreSQL. MySQL counts the rows it CHANGED unless the
+     *             connection sets ATTR_FOUND_ROWS, which OrmManager::pdoOptions()
+     *             does: an UPDATE writing the stored values reported 0 there,
+     *             and a compare-and-set to the same value read as lost
+     *             (tk-orm-mysql-rowcount-counts-changed-not-matched).
      */
     public function execute(array $data, string $pkColumn): int
     {
@@ -67,7 +72,7 @@ class UpdateQuery implements WhereCapableInterface
      *
      * @param array<string, mixed> $data Column name → new value
      * @throws \LogicException When called without any WHERE condition (safety guard)
-     * @return int the rows the database reports changed (MySQL: changed, not merely matched)
+     * @return int the rows the WHERE matched, changed or not (see execute())
      * @throws \InvalidArgumentException When $data is empty
      */
     public function executeWhere(array $data): int

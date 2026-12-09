@@ -7,6 +7,9 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 ## Unreleased
 
+### Changed
+- On MySQL, an `UPDATE`'s row count is now the rows it matched, as on SQLite and PostgreSQL, not the rows it changed. The ORM's connections set `PDO::MYSQL_ATTR_FOUND_ROWS`. An `UPDATE` that writes the values a row already holds now reports 1 instead of 0, so a compare-and-set or lock renewal that writes the same value no longer reads as a miss. Code that took a count above 0 to mean "something changed" must compare the values itself. `orm:seed`'s inserted/updated/unchanged counts are unchanged.
+
 ### Fixed
 - On SQLite, a transaction that reads and then writes no longer fails at once with "database is locked" when another process wrote to the same file in between. `TransactionManager` opens its transactions with `BEGIN IMMEDIATE`, so a writer waits up to `busy_timeout` for the lock. SQLite's BUSY error is now a `LockWaitTimeoutException`, which `runWithRetry()` replays. Behaviour change: on SQLite, a `run()` takes the write lock at its start even when it only reads, so two transactions on one file run one after the other.
 

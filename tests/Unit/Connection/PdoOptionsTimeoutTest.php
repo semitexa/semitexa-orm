@@ -21,6 +21,16 @@ use Semitexa\Orm\OrmManager;
 final class PdoOptionsTimeoutTest extends TestCase
 {
     #[Test]
+    public function an_update_counts_the_rows_it_matched(): void
+    {
+        self::assertTrue(class_exists(\Pdo\Mysql::class), 'the test image loads pdo_mysql, which the MySQL path needs');
+
+        // tk-orm-mysql-rowcount-counts-changed-not-matched: matched, as on SQLite.
+        $options = OrmManager::pdoOptions(connectTimeout: 5.0, queryTimeout: 0.0);
+        self::assertTrue($options[\Pdo\Mysql::ATTR_FOUND_ROWS] ?? null);
+    }
+
+    #[Test]
     public function the_connect_timeout_is_always_set_by_default(): void
     {
         $options = OrmManager::pdoOptions(connectTimeout: 5.0, queryTimeout: 0.0);
@@ -172,7 +182,7 @@ final class ServerVersionRecordingPdo extends \PDO
         return parent::getAttribute($attribute);
     }
 
-    public function exec(string $statement): int|false
+    public function exec(string $statement): int
     {
         $this->attempted[] = $statement;
 
