@@ -53,6 +53,14 @@ final class DriverErrorClassifier
         if ($driverCode === 1205) {
             return new LockWaitTimeoutException($e->getMessage(), $sqlState, $driverCode, $e);
         }
+        // SQLite's SQLITE_BUSY (5), with extended result codes on too (517
+        // BUSY_SNAPSHOT, 261 BUSY_RECOVERY, 773 BUSY_TIMEOUT: the low byte is
+        // 5): the lock was not had within busy_timeout. A replay can succeed,
+        // as with MySQL's 1205. Only under SQLSTATE HY000, which is SQLite's.
+        // A MySQL errno is never below 1000, and its low byte is not read.
+        if ($sqlState === 'HY000' && $driverCode !== null && $driverCode < 1000 && ($driverCode & 0xFF) === 5) {
+            return new LockWaitTimeoutException($e->getMessage(), $sqlState, $driverCode, $e);
+        }
 
         // 3024 = MySQL max_execution_time; 1969 = MariaDB max_statement_time.
         // Both are the ceiling OrmManager::applyQueryTimeout() installs, so

@@ -5,6 +5,11 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- On SQLite, a transaction that reads and then writes no longer fails at once with "database is locked" when another process wrote to the same file in between. `TransactionManager` opens its transactions with `BEGIN IMMEDIATE`, so a writer waits up to `busy_timeout` for the lock. SQLite's BUSY error is now a `LockWaitTimeoutException`, which `runWithRetry()` replays. Behaviour change: on SQLite, a `run()` takes the write lock at its start even when it only reads, so two transactions on one file run one after the other.
+
 ## 2026.12.09.0946 — 2026-12-09
 
 ### Fixed
