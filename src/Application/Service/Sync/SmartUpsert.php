@@ -7,6 +7,7 @@ namespace Semitexa\Orm\Application\Service\Sync;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Adapter\DialectResolver;
+use Semitexa\Orm\Attribute\Index;
 use Semitexa\Orm\Application\Service\Hydration\ResourceModelHydrator;
 use Semitexa\Orm\Domain\Model\ResourceMetadata;
 
@@ -17,6 +18,9 @@ class SmartUpsert
      * moment of the re-seed, so every seeded row looked created today.
      */
     private const KEPT_ON_UPDATE = ['created_at'];
+
+    /** Seed rows per guard query: an OR of each is one expression term (SQLite: at most 1000 deep). */
+    private const GUARD_CHUNK = 200;
 
     private ResourceModelHydrator $hydrator;
 
@@ -72,7 +76,16 @@ class SmartUpsert
             return ['inserted' => 0, 'updated' => 0, 'unchanged' => 0];
         }
 
-        if (DialectResolver::for($this->adapter)->upsertsWithOnConflict()) {
+        $sqlite = DialectResolver::for($this->adapter)->upsertsWithOnConflict();
+        $this->refuseOverwriteThroughAnotherUniqueKey(
+            $resourceClass,
+            $tableName,
+            $pkColumn,
+            $rows,
+            $sqlite ? SqlIdentifier::DOUBLE_QUOTE : SqlIdentifier::BACKTICK,
+        );
+
+        if ($sqlite) {
             return $this->batchUpsertSqlite($tableName, $pkColumn, $rows);
         }
 
@@ -138,9 +151,8 @@ class SmartUpsert
         // the rest. Distinct, not total: a batch that repeats a key inserts it
         // once and updates it with each repeat (+1, then +2 per repeat).
         // Exact for conflicts on the PRIMARY KEY, which is what seeding upserts
-        // on. A row whose new primary key collides on ANOTHER unique key is
-        // updated by MySQL through that key and still counted here as an insert.
-        // And exact only when upserts into one table do not overlap: two that
+        // on: a row that would collide on ANOTHER unique key was refused before
+        // this ({@see refuseOverwriteThroughAnotherUniqueKey()}). And exact only when upserts into one table do not overlap: two that
         // both count a key as absent before either writes report two inserts.
         $distinctKeys = array_values(array_unique(
             array_map(static fn (array $row): mixed => $row[$pkColumn], $rows),
@@ -165,8 +177,8 @@ class SmartUpsert
      * identical one too, so the update carries a WHERE that skips a row whose
      * values are all the same: then the changes are exactly inserted + updated.
      * A batch that repeats a key inserts it once and updates it with each
-     * repeat that differs, as on MySQL. Unlike MySQL, a new key that collides
-     * on ANOTHER unique column throws instead of updating that row, and one
+     * repeat that differs, as on MySQL. A new key that collides on ANOTHER
+     * unique column is refused before the write, as on MySQL; one
      * batch holds at most 32766 placeholders (rows × columns), not 65535.
      *
      * @param array<int, array<string, mixed>> $rows
@@ -223,6 +235,121 @@ class SmartUpsert
         $unchanged = max(0, $total - $inserted - $updated);
 
         return ['inserted' => $inserted, 'updated' => $updated, 'unchanged' => $unchanged];
+    }
+
+    /**
+     * MySQL's ON DUPLICATE KEY UPDATE fires on ANY unique key. A seed row whose
+     * primary key is new but whose unique code an existing row already holds
+     * therefore updates THAT row: a user's row (7, 'ADMIN', 'user-made') became
+     * (7, 'ADMIN', 'seed'), with no error and counted as an insert. SQLite's
+     * ON CONFLICT(pk) throws on the same batch instead.
+     *
+     * So before either write: for every #[Index(unique: true)] the model
+     * declares, find existing rows that hold a seed row's values under another
+     * primary key, and refuse the whole batch naming them. Nothing is written,
+     * on either database, and the message is the same.
+     *
+     * A check, not a lock: a row another writer inserts between this check and
+     * the write is still overwritten on MySQL, as it was before the check.
+     *
+     * @param class-string $resourceClass
+     * @param array<int, array<string, mixed>> $rows
+     */
+    private function refuseOverwriteThroughAnotherUniqueKey(string $resourceClass, string $table, string $pkColumn, array $rows, string $quoteChar): void
+    {
+        foreach ((new \ReflectionClass($resourceClass))->getAttributes(Index::class) as $attribute) {
+            $index = $attribute->newInstance();
+            $columns = array_values(array_filter($index->columns, is_string(...)));
+            if (!$index->unique || $columns === [] || count($columns) !== count($index->columns) || $columns === [$pkColumn]) {
+                continue;
+            }
+
+            // The database decides both questions, under its own collations:
+            // does a row hold these values ('admin' finds 'ADMIN' on a
+            // case-insensitive column), and is it another row than the seed's
+            // own ('U7' is 'u7' on a case-insensitive key). So every match it
+            // returns is a row the write would overwrite (review, orm#135).
+            // In chunks: SQLite refuses an expression deeper than 1000 terms.
+            foreach (array_chunk($rows, self::GUARD_CHUNK) as $chunk) {
+                $where = [];
+                $params = [];
+                foreach ($chunk as $i => $row) {
+                    $match = [];
+                    $bound = [];
+                    foreach ($columns as $j => $column) {
+                        $value = $row[$column] ?? null;
+                        if ($value === null) {
+                            // A unique index lets NULLs repeat: this row cannot
+                            // collide on it, and binds nothing (PDO refuses an unused one).
+                            continue 2;
+                        }
+                        $match[] = SqlIdentifier::quote($column, $quoteChar) . " = :u{$i}_{$j}";
+                        $bound["u{$i}_{$j}"] = $value;
+                    }
+                    $match[] = SqlIdentifier::quote($pkColumn, $quoteChar) . " <> :p{$i}";
+                    $bound["p{$i}"] = $row[$pkColumn];
+                    $where[] = '(' . implode(' AND ', $match) . ')';
+                    $params += $bound;
+                }
+                if ($where === []) {
+                    continue;
+                }
+
+                $found = $this->adapter->execute(sprintf(
+                    'SELECT %s FROM %s WHERE %s LIMIT 1',
+                    implode(', ', SqlIdentifier::quoteAll(array_values(array_unique([$pkColumn, ...$columns])), $quoteChar)),
+                    SqlIdentifier::quote($table, $quoteChar),
+                    implode(' OR ', $where),
+                ), $params)->rows[0] ?? null;
+                if ($found === null) {
+                    continue;
+                }
+
+                // To name it: the seed row the database pairs with that row,
+                // under the same rules as the check ('U7' is not 'u7' on a
+                // case-sensitive key). Asked one row at a time, on this error
+                // path only (review, orm#135).
+                $row = $chunk[0];
+                foreach ($chunk as $candidate) {
+                    $match = [SqlIdentifier::quote($pkColumn, $quoteChar) . ' = :found', SqlIdentifier::quote($pkColumn, $quoteChar) . ' <> :own'];
+                    $bound = ['found' => $found[$pkColumn] ?? null, 'own' => $candidate[$pkColumn]];
+                    foreach ($columns as $j => $column) {
+                        if (($candidate[$column] ?? null) === null) {
+                            continue 2;
+                        }
+                        $match[] = SqlIdentifier::quote($column, $quoteChar) . " = :c{$j}";
+                        $bound["c{$j}"] = $candidate[$column];
+                    }
+                    $paired = $this->adapter->execute(sprintf(
+                        'SELECT 1 AS paired FROM %s WHERE %s',
+                        SqlIdentifier::quote($table, $quoteChar),
+                        implode(' AND ', $match),
+                    ), $bound)->rows;
+                    if ($paired !== []) {
+                        $row = $candidate;
+                        break;
+                    }
+                }
+
+                throw new \RuntimeException(sprintf(
+                    'Seed refused for table %s: the seed row %s = %s has (%s) = (%s), which the existing row %s = %s already holds under the unique index (%s). '
+                    . 'Writing it would overwrite that row on MySQL (and fail on SQLite); nothing was written. Change the seed\'s key or values, or remove the existing row.',
+                    $table,
+                    $pkColumn,
+                    self::show($row[$pkColumn] ?? null),
+                    implode(', ', $columns),
+                    implode(', ', array_map(static fn (string $c): string => self::show($row[$c] ?? null), $columns)),
+                    $pkColumn,
+                    self::show($found[$pkColumn] ?? null),
+                    implode(', ', $columns),
+                ));
+            }
+        }
+    }
+
+    private static function show(mixed $value): string
+    {
+        return is_scalar($value) ? (string) $value : (string) json_encode($value);
     }
 
     /** @param list<mixed> $keys */

@@ -7,6 +7,9 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 ## Unreleased
 
+### Fixed
+- `orm:seed` no longer overwrites a row that already holds a seed row's value under another unique index. On MySQL, `ON DUPLICATE KEY UPDATE` fired on that key and replaced the user's row, reported as an insert; on SQLite the batch threw. Both now refuse the batch before writing anything, naming the table, the index, the seed row and the row it would have overwritten.
+
 ### Security
 - A value written into the SQL text itself (a raw fragment, a hand-built statement) no longer reaches the query recorder (Observatory traces) or the slow-query log as it was: quoted string literals are kept as `'?'`, while numbers, placeholders, identifiers and comments stay. A statement whose literal never closes is kept as its keyword and first table only. Only bindings were redacted before.
 
