@@ -637,7 +637,7 @@ class OrmManager
             \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
             \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
             \PDO::ATTR_EMULATE_PREPARES => false,
-        ];
+        ] + (class_exists(\Pdo\Mysql::class) ? [\Pdo\Mysql::ATTR_FOUND_ROWS => true] : []); // matched rows: UpdateQuery::execute()
 
         if ($connectTimeout > 0) {
             $options[\PDO::ATTR_TIMEOUT] = max(1, (int) ceil($connectTimeout));

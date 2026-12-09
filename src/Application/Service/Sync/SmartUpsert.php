@@ -143,13 +143,15 @@ class SmartUpsert
             implode(', ', $updateClauses),
         );
 
-        // Which rows exist BEFORE the write. MySQL reports +1 for an inserted
-        // row, +2 for an updated one and 0 for one left identical: the affected
-        // count alone has three unknowns and two equations, and read alone it
-        // reported a single changed row as two inserts. With the existing rows
-        // known it is exact: inserted = distinct keys - existing, updated from
-        // the rest. Distinct, not total: a batch that repeats a key inserts it
-        // once and updates it with each repeat (+1, then +2 per repeat).
+        // Which rows exist BEFORE the write. With ATTR_FOUND_ROWS, which the
+        // ORM's MySQL connections set (OrmManager::pdoOptions()), MySQL reports
+        // +1 for an inserted row, +2 for a changed one and +1 for one left
+        // identical (0 without it). The count alone has three unknowns and two
+        // equations; with the existing rows known it is exact: inserted =
+        // distinct keys - existing, and every other row of the batch counts 1
+        // plus 1 more if it changed, so updated = count - rows. Distinct, not
+        // total: a batch that repeats a key inserts it once and updates it, or
+        // leaves it, with each repeat.
         // Exact for conflicts on the PRIMARY KEY, which is what seeding upserts
         // on: a row that would collide on ANOTHER unique key was refused before
         // this ({@see refuseOverwriteThroughAnotherUniqueKey()}). And exact only when upserts into one table do not overlap: two that
@@ -164,7 +166,7 @@ class SmartUpsert
 
         $total     = count($rows);
         $inserted  = max(0, count($distinctKeys) - $existing);
-        $updated   = max(0, intdiv($result->rowCount - $inserted, 2));
+        $updated   = max(0, $result->rowCount - $total);
         $unchanged = max(0, $total - $inserted - $updated);
 
         return ['inserted' => $inserted, 'updated' => $updated, 'unchanged' => $unchanged];
