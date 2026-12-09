@@ -5,7 +5,7 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.09.2004 — 2026-12-09
 
 ### Changed
 - On MySQL, an `UPDATE`'s row count is now the rows it matched, as on SQLite and PostgreSQL, not the rows it changed. The ORM's connections set `PDO::MYSQL_ATTR_FOUND_ROWS`. An `UPDATE` that writes the values a row already holds now reports 1 instead of 0, so a compare-and-set or lock renewal that writes the same value no longer reads as a miss. Code that took a count above 0 to mean "something changed" must compare the values itself. `orm:seed`'s inserted/updated/unchanged counts are unchanged.
