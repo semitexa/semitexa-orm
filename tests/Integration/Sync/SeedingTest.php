@@ -15,6 +15,7 @@ use Semitexa\Orm\Application\Service\Sync\SeedRunner;
 use Semitexa\Orm\Application\Service\Sync\SmartUpsert;
 use Semitexa\Orm\Attribute\Column;
 use Semitexa\Orm\Attribute\FromTable;
+use Semitexa\Orm\Attribute\Index;
 use Semitexa\Orm\Attribute\PrimaryKey;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Tests\Support\RequiresDatabase;
@@ -166,6 +167,68 @@ final class SeedingTest extends TestCase
     }
 
     /**
+     * REGRESSION (tk-orm-seed-upsert-overwrites-row-through-other-unique-key).
+     * MySQL's ON DUPLICATE KEY UPDATE fires on any unique key, so a seed row
+     * with a new id but a code a user's row already holds overwrote that row,
+     * reported as an insert. SQLite threw on the same batch. Both now refuse
+     * before writing, with the same message, and the user's row stays.
+     */
+    #[Test]
+    #[DataProvider('drivers')]
+    public function a_seed_row_that_shares_a_unique_code_with_another_row_is_refused(string $driver): void
+    {
+        [$orm, $db] = $this->ownTheRolesTable($driver, 'seeding_test_coded', 'code VARCHAR(20) NOT NULL UNIQUE');
+        try {
+            $db->execute("INSERT INTO seeding_test_coded (id, name, code) VALUES ('u7', 'user-made row', 'ADMIN')");
+
+            try {
+                (new SmartUpsert($db))->upsert([
+                    new SeedingCodedModel(id: 's-editor', name: 'Editor', code: 'EDITOR'),
+                    new SeedingCodedModel(id: 's-admin', name: 'seed', code: 'ADMIN'),
+                ]);
+                self::fail('the seed must be refused');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('seeding_test_coded', $e->getMessage());
+                self::assertStringContainsString('id = s-admin', $e->getMessage());
+                self::assertStringContainsString('id = u7', $e->getMessage());
+                self::assertStringContainsString('unique index (code)', $e->getMessage());
+            }
+
+            $rows = $db->query('SELECT id, name, code FROM seeding_test_coded ORDER BY id')->fetchAll();
+            self::assertSame([['id' => 'u7', 'name' => 'user-made row', 'code' => 'ADMIN']], $rows, 'nothing written, the user row unchanged');
+
+            // Its own row again, same code: a re-seed, not a collision.
+            (new SmartUpsert($db))->upsert([new SeedingCodedModel(id: 'u7', name: 'renamed', code: 'ADMIN')]);
+            self::assertSame('renamed', $db->query("SELECT name FROM seeding_test_coded WHERE id = 'u7'")->fetchAll()[0]['name']);
+        } finally {
+            $db->execute('DROP TABLE IF EXISTS seeding_test_coded');
+            $orm?->shutdown();
+        }
+    }
+
+    /** MySQL's default collation matches 'admin' with 'ADMIN': the guard asks the database, not PHP. */
+    #[Test]
+    public function on_mysql_a_code_that_differs_only_in_case_is_the_same_key(): void
+    {
+        [$orm, $db] = $this->ownTheRolesTable('mysql', 'seeding_test_coded', 'code VARCHAR(20) NOT NULL UNIQUE');
+        try {
+            $db->execute("INSERT INTO seeding_test_coded (id, name, code) VALUES ('u7', 'user-made row', 'ADMIN')");
+
+            try {
+                (new SmartUpsert($db))->upsert([new SeedingCodedModel(id: 's-admin', name: 'seed', code: 'admin')]);
+                self::fail('the seed must be refused');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('id = u7', $e->getMessage());
+            }
+
+            self::assertSame('user-made row', $db->query("SELECT name FROM seeding_test_coded WHERE id = 'u7'")->fetchAll()[0]['name']);
+        } finally {
+            $db->execute('DROP TABLE IF EXISTS seeding_test_coded');
+            $orm?->shutdown();
+        }
+    }
+
+    /**
      * Creates seeding_test_roles on a fresh in-memory SQLite, or on MySQL —
      * there it skips rather than touch a table this test did not create.
      *
@@ -197,6 +260,21 @@ final class SeedingTest extends TestCase
 
         return [$orm, $db];
     }
+}
+
+#[FromTable(name: 'seeding_test_coded')]
+#[Index(columns: 'code', unique: true)]
+final readonly class SeedingCodedModel
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'manual')]
+        #[Column(type: MySqlType::Varchar, length: 36)]
+        public string $id,
+        #[Column(type: MySqlType::Varchar, length: 64)]
+        public string $name,
+        #[Column(type: MySqlType::Varchar, length: 20)]
+        public string $code,
+    ) {}
 }
 
 #[FromTable(name: 'seeding_test_stamped')]

@@ -7,6 +7,7 @@ namespace Semitexa\Orm\Application\Service\Sync;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Adapter\DialectResolver;
+use Semitexa\Orm\Attribute\Index;
 use Semitexa\Orm\Application\Service\Hydration\ResourceModelHydrator;
 use Semitexa\Orm\Domain\Model\ResourceMetadata;
 
@@ -72,7 +73,16 @@ class SmartUpsert
             return ['inserted' => 0, 'updated' => 0, 'unchanged' => 0];
         }
 
-        if (DialectResolver::for($this->adapter)->upsertsWithOnConflict()) {
+        $sqlite = DialectResolver::for($this->adapter)->upsertsWithOnConflict();
+        $this->refuseOverwriteThroughAnotherUniqueKey(
+            $resourceClass,
+            $tableName,
+            $pkColumn,
+            $rows,
+            $sqlite ? SqlIdentifier::DOUBLE_QUOTE : SqlIdentifier::BACKTICK,
+        );
+
+        if ($sqlite) {
             return $this->batchUpsertSqlite($tableName, $pkColumn, $rows);
         }
 
@@ -138,9 +148,8 @@ class SmartUpsert
         // the rest. Distinct, not total: a batch that repeats a key inserts it
         // once and updates it with each repeat (+1, then +2 per repeat).
         // Exact for conflicts on the PRIMARY KEY, which is what seeding upserts
-        // on. A row whose new primary key collides on ANOTHER unique key is
-        // updated by MySQL through that key and still counted here as an insert.
-        // And exact only when upserts into one table do not overlap: two that
+        // on: a row that would collide on ANOTHER unique key was refused before
+        // this ({@see refuseOverwriteThroughAnotherUniqueKey()}). And exact only when upserts into one table do not overlap: two that
         // both count a key as absent before either writes report two inserts.
         $distinctKeys = array_values(array_unique(
             array_map(static fn (array $row): mixed => $row[$pkColumn], $rows),
@@ -165,8 +174,8 @@ class SmartUpsert
      * identical one too, so the update carries a WHERE that skips a row whose
      * values are all the same: then the changes are exactly inserted + updated.
      * A batch that repeats a key inserts it once and updates it with each
-     * repeat that differs, as on MySQL. Unlike MySQL, a new key that collides
-     * on ANOTHER unique column throws instead of updating that row, and one
+     * repeat that differs, as on MySQL. A new key that collides on ANOTHER
+     * unique column is refused before the write, as on MySQL; one
      * batch holds at most 32766 placeholders (rows × columns), not 65535.
      *
      * @param array<int, array<string, mixed>> $rows
@@ -223,6 +232,108 @@ class SmartUpsert
         $unchanged = max(0, $total - $inserted - $updated);
 
         return ['inserted' => $inserted, 'updated' => $updated, 'unchanged' => $unchanged];
+    }
+
+    /**
+     * MySQL's ON DUPLICATE KEY UPDATE fires on ANY unique key. A seed row whose
+     * primary key is new but whose unique code an existing row already holds
+     * therefore updates THAT row: a user's row (7, 'ADMIN', 'user-made') became
+     * (7, 'ADMIN', 'seed'), with no error and counted as an insert. SQLite's
+     * ON CONFLICT(pk) throws on the same batch instead.
+     *
+     * So before either write: for every #[Index(unique: true)] the model
+     * declares, find existing rows that hold a seed row's values under another
+     * primary key, and refuse the whole batch naming them. Nothing is written,
+     * on either database, and the message is the same.
+     *
+     * @param class-string $resourceClass
+     * @param array<int, array<string, mixed>> $rows
+     */
+    private function refuseOverwriteThroughAnotherUniqueKey(string $resourceClass, string $table, string $pkColumn, array $rows, string $quoteChar): void
+    {
+        foreach ((new \ReflectionClass($resourceClass))->getAttributes(Index::class) as $attribute) {
+            $index = $attribute->newInstance();
+            $columns = array_values(array_filter($index->columns, is_string(...)));
+            if (!$index->unique || $columns === [] || count($columns) !== count($index->columns) || $columns === [$pkColumn]) {
+                continue;
+            }
+
+            $where = [];
+            $params = [];
+            foreach ($rows as $i => $row) {
+                $match = [];
+                foreach ($columns as $j => $column) {
+                    $value = $row[$column] ?? null;
+                    if ($value === null) {
+                        // A unique index lets NULLs repeat: this row cannot collide on it.
+                        continue 2;
+                    }
+                    $match[] = SqlIdentifier::quote($column, $quoteChar) . " = :u{$i}_{$j}";
+                    $params["u{$i}_{$j}"] = $value;
+                }
+                $where[] = '(' . implode(' AND ', $match) . ')';
+            }
+            if ($where === []) {
+                continue;
+            }
+
+            $existing = $this->adapter->execute(sprintf(
+                'SELECT %s FROM %s WHERE %s',
+                implode(', ', SqlIdentifier::quoteAll(array_values(array_unique([$pkColumn, ...$columns])), $quoteChar)),
+                SqlIdentifier::quote($table, $quoteChar),
+                implode(' OR ', $where),
+            ), $params)->rows;
+
+            foreach ($existing as $found) {
+                // The database matched it, under its own collation: 'admin'
+                // finds 'ADMIN' on a case-insensitive column. Pair it with the
+                // seed rows it matches loosely, or with all of them.
+                $candidates = array_values(array_filter($rows, static fn (array $row): bool => self::sameValues($row, $found, $columns)));
+                $candidates = $candidates === [] ? $rows : $candidates;
+                $foundKey = self::show($found[$pkColumn] ?? null);
+                foreach ($candidates as $candidate) {
+                    if (self::show($candidate[$pkColumn] ?? null) === $foundKey) {
+                        continue 2;
+                    }
+                }
+
+                foreach ($candidates as $row) {
+                    throw new \RuntimeException(sprintf(
+                        'Seed refused for table %s: the seed row %s = %s has (%s) = (%s), which the existing row %s = %s already holds under the unique index (%s). '
+                        . 'Writing it would overwrite that row on MySQL (and fail on SQLite); nothing was written. Change the seed\'s key or values, or remove the existing row.',
+                        $table,
+                        $pkColumn,
+                        self::show($row[$pkColumn] ?? null),
+                        implode(', ', $columns),
+                        implode(', ', array_map(static fn (string $c): string => self::show($row[$c] ?? null), $columns)),
+                        $pkColumn,
+                        self::show($found[$pkColumn] ?? null),
+                        implode(', ', $columns),
+                    ));
+                }
+            }
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $a
+     * @param array<array-key, mixed> $b
+     * @param list<string> $columns
+     */
+    private static function sameValues(array $a, array $b, array $columns): bool
+    {
+        foreach ($columns as $column) {
+            if (mb_strtolower(rtrim(self::show($a[$column] ?? null))) !== mb_strtolower(rtrim(self::show($b[$column] ?? null)))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static function show(mixed $value): string
+    {
+        return is_scalar($value) ? (string) $value : (string) json_encode($value);
     }
 
     /** @param list<mixed> $keys */
