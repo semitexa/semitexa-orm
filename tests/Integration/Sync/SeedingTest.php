@@ -265,8 +265,9 @@ final class SeedingTest extends TestCase
 
         try {
             (new SmartUpsert($db))->upsert([
-                new SeedingCodedModel(id: 'u7', name: 'own', code: 'ADMIN'),
+                // This order: the owner last, where a PHP comparison without case named it.
                 new SeedingCodedModel(id: 'U7', name: 'seed', code: 'ADMIN'),
+                new SeedingCodedModel(id: 'u7', name: 'own', code: 'ADMIN'),
             ]);
             self::fail('the seed must be refused');
         } catch (\RuntimeException $e) {
