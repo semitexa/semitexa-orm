@@ -16,10 +16,20 @@ use Semitexa\Orm\Query\TenantReadScope;
 
 final class ResourceModelRelationLoader
 {
+    /**
+     * Values per `IN (...)` list. One list for every parent failed past the
+     * driver's placeholder limit (SQLite 32,766, MySQL 65,535), and binding
+     * grew with the square of its length: 20,000 parents took 3.05 s on
+     * SQLite, 40,000 took 11.7 s (tk-orm-relation-loader-in-list-has-no-chunking).
+     */
+    public const IN_CHUNK = 1000;
+
+    /** @param positive-int $inChunk values per IN list; lowered by tests */
     public function __construct(
         private readonly DatabaseAdapterInterface       $adapter,
         private readonly ResourceModelHydrator          $hydrator,
         private readonly ?ResourceModelMetadataRegistry $metadataRegistry = null,
+        private readonly int                            $inChunk = self::IN_CHUNK,
     ) {}
 
     /**
@@ -28,8 +38,9 @@ final class ResourceModelRelationLoader
      * `$onlyRelations` accepts DOT PATHS for nested eager loading:
      * `['items.product', 'customer']` loads `items` and `customer` on the
      * roots, then recurses into the loaded items and batch-loads their
-     * `product` — every level stays one `IN (...)` query per relation, so a
-     * P-parent chain of depth D costs O(relations x D) queries, never O(rows).
+     * `product` — every level stays one `IN (...)` query per relation and per
+     * IN_CHUNK parents, so a chain of depth D costs O(relations x D x
+     * parents / IN_CHUNK) queries, never one per row.
      *
      * Tenant-scoped targets require an explicit scope, including when the
      * parent is unscoped. Never infer read authority from hydrated row data.
@@ -256,18 +267,19 @@ final class ResourceModelRelationLoader
             ));
         }
 
-        /** @var list<int|string> $parentIdsList */
-        $parentIdsList = array_keys($parentIds);
-        $parentIdParams = $this->buildInParams($parentIdsList);
-        $pivotSql = sprintf(
-            'SELECT %s, %s FROM %s WHERE %s IN (%s)',
-            SqlIdentifier::quote($relation->foreignKey),
-            SqlIdentifier::quote($relatedKey),
-            SqlIdentifier::quote($pivotTable),
-            SqlIdentifier::quote($relation->foreignKey),
-            $this->placeholdersForParams($parentIdParams),
-        );
-        $pivotRows = $this->adapter->execute($pivotSql, $parentIdParams)->rows;
+        $pivotRows = [];
+        foreach (array_chunk(array_keys($parentIds), $this->inChunk) as $chunk) {
+            $parentIdParams = $this->buildInParams($chunk);
+            $pivotSql = sprintf(
+                'SELECT %s, %s FROM %s WHERE %s IN (%s)',
+                SqlIdentifier::quote($relation->foreignKey),
+                SqlIdentifier::quote($relatedKey),
+                SqlIdentifier::quote($pivotTable),
+                SqlIdentifier::quote($relation->foreignKey),
+                $this->placeholdersForParams($parentIdParams),
+            );
+            array_push($pivotRows, ...$this->adapter->execute($pivotSql, $parentIdParams)->rows);
+        }
 
         if ($pivotRows === []) {
             $this->markAllRelationsLoaded($resourceModels, $relation->propertyName, []);
@@ -343,27 +355,33 @@ final class ResourceModelRelationLoader
         array $values,
         TenantReadScope $scope,
     ): array {
-        $params = $this->buildInParams($values);
-        $sql = sprintf(
-            'SELECT * FROM %s WHERE %s IN (%s)',
-            SqlIdentifier::quote($metadata->tableName),
-            SqlIdentifier::quote($columnName),
-            $this->placeholdersForParams($params),
-        );
-
         [$tenantCondition, $tenantParams] = $scope->conditionFor($metadata);
-        if ($tenantCondition !== null) {
-            $sql .= ' AND ' . $tenantCondition;
-            $params += $tenantParams;
+        $rows = [];
+
+        foreach (array_chunk($values, $this->inChunk) as $chunk) {
+            $params = $this->buildInParams($chunk);
+            $sql = sprintf(
+                'SELECT * FROM %s WHERE %s IN (%s)',
+                SqlIdentifier::quote($metadata->tableName),
+                SqlIdentifier::quote($columnName),
+                $this->placeholdersForParams($params),
+            );
+
+            if ($tenantCondition !== null) {
+                $sql .= ' AND ' . $tenantCondition;
+                $params += $tenantParams;
+            }
+
+            // The same implicit gate ResourceModelQuery applies to the root read:
+            // a soft-deleted row is gone, and must not come back as a relation.
+            if ($metadata->softDelete !== null) {
+                $sql .= sprintf(' AND %s IS NULL', SqlIdentifier::quote($metadata->softDelete->columnName));
+            }
+
+            array_push($rows, ...$this->adapter->execute($sql, $params)->rows);
         }
 
-        // The same implicit gate ResourceModelQuery applies to the root read:
-        // a soft-deleted row is gone, and must not come back as a relation.
-        if ($metadata->softDelete !== null) {
-            $sql .= sprintf(' AND %s IS NULL', SqlIdentifier::quote($metadata->softDelete->columnName));
-        }
-
-        return $this->adapter->execute($sql, $params)->rows;
+        return $rows;
     }
 
     /**
