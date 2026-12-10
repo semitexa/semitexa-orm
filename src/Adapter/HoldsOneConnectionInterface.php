@@ -11,11 +11,11 @@ namespace Semitexa\Orm\Adapter;
  * A transaction on it is taken on that connection, serialised among the
  * worker's coroutines, and nothing is returned to a pool afterwards. It is
  * opened with the statement the adapter's dialect gives
- * (SqlDialect::beginWriteTransaction(); an adapter that is not
- * DialectAwareInterface is taken for MySQL). Asked by
+ * (SqlDialect::beginWriteTransaction()), which is why it must say its
+ * dialect: one that did not would be taken for MySQL (review, orm#140). Asked by
  * what the adapter can do, not by which database it is (tk-orm-dialect-layer).
  */
-interface HoldsOneConnectionInterface
+interface HoldsOneConnectionInterface extends DialectAwareInterface
 {
     public function getPdo(): \PDO;
 }
