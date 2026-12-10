@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace Semitexa\Orm\Application\Service\Transaction;
 
 use Semitexa\Core\Attribute\WorkerState;
-use Semitexa\Orm\Adapter\SqliteAdapter;
+use Semitexa\Orm\Adapter\DialectResolver;
+use Semitexa\Orm\Adapter\HoldsOneConnectionInterface;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
 
@@ -95,7 +96,7 @@ final class SharedTestTransaction
 
         // An in-memory SQLite database is one per connection: this one would be
         // empty, and every manager of the name would be pointed at it.
-        if ($orm->getDriver() === 'sqlite' && ($config ?? ConnectionConfig::fromEnvironment($connectionName))->sqliteMemory) {
+        if (!DialectResolver::forDriver($orm->getDriver())->usesConnectionPool() && ($config ?? ConnectionConfig::fromEnvironment($connectionName))->sqliteMemory) {
             throw new \LogicException('A test transaction cannot share an in-memory SQLite database: use a SQLite file, or MySQL.');
         }
 
@@ -104,7 +105,7 @@ final class SharedTestTransaction
         // detection query on a connection of its own (see TransactionManager::runOuter).
         $serverVersion = $adapter->getServerVersion();
 
-        if ($adapter instanceof SqliteAdapter) {
+        if ($adapter instanceof HoldsOneConnectionInterface) {
             $pool = null;
             $pdo = $adapter->getPdo();
         } else {
@@ -121,7 +122,7 @@ final class SharedTestTransaction
 
         return self::$open[$connectionName] = new self(
             $connectionName,
-            $pool === null ? 'sqlite' : 'mysql',
+            DialectResolver::for($adapter)->name(),
             $pdo,
             // Every run() under it nests here and shares this: a caught deadlock
             // refuses what follows, as in an outer transaction of its own.
@@ -189,7 +190,7 @@ final class SharedTestTransaction
                 $this->connection->rollBack();
             }
         } finally {
-            if ($this->driver === 'mysql') {
+            if (DialectResolver::forDriver($this->driver)->usesConnectionPool()) {
                 $this->orm->getPool()->push($this->connection);
             }
         }

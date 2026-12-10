@@ -31,8 +31,8 @@ final class NoDialectSniffingTest extends TestCase
         'Application/Service/Sync/SchemaReset.php' => 2,
         'Application/Service/Sync/SchemaSyncLock.php' => 1,
         'Application/Service/Sync/SyncEngine.php' => 1,
-        'Application/Service/Transaction/SharedTestTransaction.php' => 6,
-        'Application/Service/Transaction/TransactionManager.php' => 5,
+        // The driver a pool lends to (lentConnection): only a pooled dialect has a pool.
+        'Application/Service/Transaction/SharedTestTransaction.php' => 1,
         'OrmManager.php' => 12,
     ];
 

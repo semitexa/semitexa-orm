@@ -31,6 +31,11 @@ final class MysqlDialect implements SqlDialect
      * adapter's own sessions are pinned to +00:00 (MySqlSessionTimeZone); the contract
      * says UTC for any session (review, orm#115). Queue columns are DATETIME, zone-free.
      */
+    public function beginWriteTransaction(): string
+    {
+        return 'START TRANSACTION';
+    }
+
     public function now(int $seconds = 0): string
     {
         return $seconds === 0 ? 'UTC_TIMESTAMP()' : sprintf('(UTC_TIMESTAMP() + INTERVAL %d SECOND)', $seconds);
