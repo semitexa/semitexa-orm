@@ -472,6 +472,7 @@ class TransactionManager
         // it under the mutex makes every other coroutine wait for work that has
         // nothing to do with their transaction.
         $serverVersion = $this->adapter->getServerVersion();
+        $begin = DialectResolver::for($this->adapter)->beginWriteTransaction();
 
         $mutex = $this->acquireSqliteTxMutex();
 
@@ -505,9 +506,10 @@ class TransactionManager
             // (ERRMODE_SILENT) must throw too, or the callback writes outside
             // any transaction, beyond rollback (orm#136).
             try {
-                if ($pdo->exec('BEGIN IMMEDIATE') === false) {
+                // The dialect's statement, not SQLite's always (review, orm#140).
+                if ($pdo->exec($begin) === false) {
                     $info = $pdo->errorInfo();
-                    $refused = new \PDOException('SQLite refused BEGIN IMMEDIATE: ' . (is_string($info[2] ?? null) ? $info[2] : 'no driver message'));
+                    $refused = new \PDOException('The database refused ' . $begin . ': ' . (is_string($info[2] ?? null) ? $info[2] : 'no driver message'));
                     $refused->errorInfo = $info;
                     throw $refused;
                 }

@@ -33,4 +33,12 @@ interface SqlDialect
 
     /** "Now", plus $seconds (negative for the past), as SQL this database evaluates, in UTC. */
     public function now(int $seconds = 0): string;
+
+    /**
+     * The statement that opens a transaction which will write: SQLite's
+     * `BEGIN IMMEDIATE` takes the write lock at once, so a read-then-write
+     * waits for it rather than failing on "database is locked"; MySQL's
+     * `START TRANSACTION` locks row by row as it goes.
+     */
+    public function beginWriteTransaction(): string;
 }
