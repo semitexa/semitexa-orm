@@ -15,6 +15,7 @@ use Semitexa\Orm\Adapter\ConnectionPool;
 use Semitexa\Orm\Adapter\ConnectionPoolInterface;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Adapter\MysqlAdapter;
 use Semitexa\Orm\Adapter\QueryRecorder;
 use Semitexa\Orm\Adapter\NullConnectionPool;
@@ -153,8 +154,7 @@ class OrmManager
         if ($this->pool === null) {
             $driver = $this->resolveDriver();
 
-            // SQLite doesn't need connection pooling
-            if ($driver === 'sqlite') {
+            if (!DialectResolver::forDriver($driver)->usesConnectionPool()) {
                 throw new \LogicException('getPool() is not applicable for SQLite adapter. Use getAdapter() directly.');
             }
 
@@ -231,7 +231,7 @@ class OrmManager
             // pool). SQLite has no pool — its adapter already owns a single PDO.
             $this->syncEngine = new SyncEngine(
                 $this->getAdapter(), new AuditLogger($historyDir),
-                $this->resolveDriver() === 'sqlite' ? null : $this->getPool(),
+                DialectResolver::forDriver($this->resolveDriver())->usesConnectionPool() ? $this->getPool() : null,
                 $this->connectionName,
             );
         }
@@ -275,9 +275,9 @@ class OrmManager
             // SQLite: TransactionManager takes a dedicated SQLite code path
             // and does not actually consult the pool — supply a named
             // NullConnectionPool so any accidental pop() throws loudly.
-            $pool = $driver === 'sqlite'
-                ? new NullConnectionPool()
-                : $this->getPool();
+            $pool = DialectResolver::forDriver($driver)->usesConnectionPool()
+                ? $this->getPool()
+                : new NullConnectionPool();
 
             $this->transactionManager = new TransactionManager(
                 $pool,
