@@ -12,7 +12,8 @@ use Semitexa\Orm\Adapter\ConnectionPool;
 use Semitexa\Orm\Adapter\ConnectionPoolInterface;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\DriverErrorClassifier;
-use Semitexa\Orm\Adapter\SqliteAdapter;
+use Semitexa\Orm\Adapter\DialectResolver;
+use Semitexa\Orm\Adapter\HoldsOneConnectionInterface;
 use Semitexa\Orm\Exception\ConnectionLostException;
 use Semitexa\Orm\Exception\DeadlockException;
 use Semitexa\Orm\Exception\LockWaitTimeoutException;
@@ -109,7 +110,7 @@ class TransactionManager
      */
     private function testTransaction(): ?SharedTestTransaction
     {
-        return SharedTestTransaction::for($this->connectionName, $this->adapter instanceof SqliteAdapter ? 'sqlite' : 'mysql');
+        return SharedTestTransaction::for($this->connectionName, DialectResolver::for($this->adapter)->name());
     }
 
     /** @return object[] Buffered events for the current coroutine, dispatched after successful outer commit. */
@@ -328,7 +329,7 @@ class TransactionManager
      */
     private function runOuter(callable $callback): mixed
     {
-        if ($this->adapter instanceof SqliteAdapter) {
+        if ($this->adapter instanceof HoldsOneConnectionInterface) {
             return $this->runOuterSqlite($callback);
         }
 
@@ -462,8 +463,8 @@ class TransactionManager
      */
     private function runOuterSqlite(callable $callback): mixed
     {
-        if (!$this->adapter instanceof SqliteAdapter) {
-            throw new \LogicException('SQLite transactions require the SQLite adapter.');
+        if (!$this->adapter instanceof HoldsOneConnectionInterface) {
+            throw new \LogicException('A transaction on one held connection needs an adapter that holds one.');
         }
 
         // Resolve the server version BEFORE taking the lock, never while

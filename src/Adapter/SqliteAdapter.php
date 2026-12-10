@@ -18,7 +18,7 @@ use Semitexa\Orm\Application\Service\Transaction\SharedTestTransaction;
  * - SQLite version detection via sqlite_version()
  * - Simpler execution model (no Swoole coroutine concerns)
  */
-class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface
+class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, HoldsOneConnectionInterface
 {
     public function dialect(): SqlDialect
     {
