@@ -5,7 +5,7 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.11.0646 — 2026-12-11
 
 ### Changed
 - A collection's `contains` filter and its search `q` match the term literally on SQLite too. They were escaped with a backslash and sent with no ESCAPE clause, and SQLite's LIKE has no default escape: a search for `50%` or `a_b` matched nothing. New `Semitexa\Orm\Query\LikePattern::contains()`, `startsWith()` and `endsWith()` escape `%`, `_` and `!` with `!`; `whereLike()`, `whereNotLike()` and `whereAnyLike()` take one and add `ESCAPE '!'`. A plain string is still sent as written.
