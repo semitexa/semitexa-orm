@@ -80,10 +80,8 @@ class SchemaCollector
         $this->addPivotTables($filteredClasses, $tables);
 
         foreach ($tables as $table) {
-            $tableErrors = $table->validate();
-            foreach ($tableErrors as $error) {
-                $this->warnings[] = $error;
-            }
+            array_push($this->warnings, ...$table->validate());
+            array_push($this->errors, ...$table->indexColumnErrors());
 
             $primaryKey = $table->getPrimaryKey();
             if ($primaryKey !== null && $primaryKey->nullable) {
@@ -170,7 +168,7 @@ class SchemaCollector
                 columns: $columns,
                 unique: $index->unique,
                 name: $index->name,
-            ));
+            ), declaredBy: $className);
         }
 
         // Only without a declared tenant column: a second, NOT NULL tenant_id failed every insert.

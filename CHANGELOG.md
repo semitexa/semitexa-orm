@@ -5,6 +5,11 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Changed
+- An `#[Index]` naming a column its table does not have is a schema error, not a warning: `orm:sync`, `orm:diff` and `ai:verify` refuse it, naming the class, the index and the table's columns. Until now MySQL refused the `CREATE INDEX` at sync, and SQLite silently indexed a constant (it reads an unknown double-quoted name as a string).
+
 ## 2026.12.11.0646 — 2026-12-11
 
 ### Changed

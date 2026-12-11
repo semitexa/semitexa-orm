@@ -16,6 +16,9 @@ class TableDefinition
     /** @var IndexDefinition[] */
     private array $indexes = [];
 
+    /** @var array<int, string> The class that declared each #[Index], by its key in $indexes. */
+    private array $indexDeclaredBy = [];
+
     /** @var array<string, RelationDefinition> property => relation */
     private array $relations = [];
 
@@ -37,7 +40,8 @@ class TableDefinition
         }
     }
 
-    public function addIndex(IndexDefinition $index): void
+    /** @param string|null $declaredBy the class whose #[Index] this is, named by indexColumnErrors() */
+    public function addIndex(IndexDefinition $index, ?string $declaredBy = null): void
     {
         // Dedupe by effective DDL name: an explicit #[Index] and a #[Filterable]
         // auto-index on the same columns would otherwise emit two CREATE INDEX
@@ -67,6 +71,9 @@ class TableDefinition
         }
 
         $this->indexes[] = $index;
+        if ($declaredBy !== null) {
+            $this->indexDeclaredBy[count($this->indexes) - 1] = $declaredBy;
+        }
     }
 
     private function effectiveIndexName(IndexDefinition $index): string
@@ -136,15 +143,36 @@ class TableDefinition
             $errors[] = "Table '{$this->name}' has no primary key defined.";
         }
 
-        $columnNames = array_keys($this->columns);
-        if (count($columnNames) !== count(array_unique($columnNames))) {
-            $errors[] = "Table '{$this->name}' has duplicate column names.";
-        }
+        // No duplicate-column check: columns are keyed by name, so a second
+        // one replaces the first and cannot be counted twice here.
 
-        foreach ($this->indexes as $index) {
+        return $errors;
+    }
+
+    /**
+     * One message per index column the table does not have. An error, not a
+     * warning: MySQL refuses the CREATE INDEX at sync, and SQLite reads such a
+     * name as a string literal and indexes a constant without a word.
+     *
+     * @return list<string>
+     */
+    public function indexColumnErrors(): array
+    {
+        $errors = [];
+        // MySQL and SQLite both compare column names case-insensitively: an
+        // index on 'TITLE' is an index on `title`, not a typo.
+        $known = array_change_key_case($this->columns);
+        foreach ($this->indexes as $key => $index) {
             foreach ($index->columns as $col) {
-                if (!isset($this->columns[$col])) {
-                    $errors[] = "Table '{$this->name}': index references unknown column '{$col}'.";
+                if (!isset($known[strtolower($col)])) {
+                    $errors[] = sprintf(
+                        "Table '%s': #[Index(columns: ['%s'])] on %s names column '%s', which the table does not have. Its columns: %s.",
+                        $this->name,
+                        implode("', '", $index->columns),
+                        $this->indexDeclaredBy[$key] ?? 'its resource',
+                        $col,
+                        implode(', ', array_keys($this->columns)),
+                    );
                 }
             }
         }
