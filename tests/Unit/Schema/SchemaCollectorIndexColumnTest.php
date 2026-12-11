@@ -8,8 +8,9 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Orm\Application\Service\Schema\SchemaCollector;
+use Semitexa\Orm\Domain\Model\IndexDefinition;
 use Semitexa\Orm\Tests\Fixture\Schema\IndexTypoModel;
-use Semitexa\Orm\Tests\Fixture\Schema\SharedColumnBaseModel;
+use Semitexa\Orm\Tests\Fixture\Schema\IndexValidModel;
 
 /**
  * An #[Index] on a column the table lacks was only a warning. MySQL then
@@ -45,8 +46,15 @@ final class SchemaCollectorIndexColumnTest extends TestCase
     }
 
     #[Test]
-    public function a_table_whose_indexes_name_its_columns_has_no_error(): void
+    public function indexes_naming_the_table_s_columns_in_any_case_are_collected_without_an_error(): void
     {
-        self::assertSame([], $this->collector([SharedColumnBaseModel::class])->getErrors());
+        $discovery = $this->createMock(ClassDiscovery::class);
+        $discovery->method('findClassesWithAttribute')->willReturn([IndexValidModel::class]);
+        $collector = new SchemaCollector(classDiscovery: $discovery);
+        $tables = $collector->collect();
+
+        $columns = array_map(static fn (IndexDefinition $index): array => $index->columns, $tables['index_valid_items']->getIndexes());
+        self::assertSame([['title'], ['ID', 'Title']], $columns);
+        self::assertSame([], $collector->getErrors());
     }
 }

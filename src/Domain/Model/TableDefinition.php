@@ -159,9 +159,12 @@ class TableDefinition
     public function indexColumnErrors(): array
     {
         $errors = [];
+        // MySQL and SQLite both compare column names case-insensitively: an
+        // index on 'TITLE' is an index on `title`, not a typo.
+        $known = array_change_key_case($this->columns);
         foreach ($this->indexes as $key => $index) {
             foreach ($index->columns as $col) {
-                if (!isset($this->columns[$col])) {
+                if (!isset($known[strtolower($col)])) {
                     $errors[] = sprintf(
                         "Table '%s': #[Index(columns: ['%s'])] on %s names column '%s', which the table does not have. Its columns: %s.",
                         $this->name,
