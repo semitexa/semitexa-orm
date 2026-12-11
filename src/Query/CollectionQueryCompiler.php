@@ -88,10 +88,7 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
                 FilterOperator::In       => $filtered->whereIn($column, (array) $term->value),
                 FilterOperator::Gte      => $filtered->where($column, Operator::GreaterThanOrEquals, $term->value),
                 FilterOperator::Lte      => $filtered->where($column, Operator::LessThanOrEquals, $term->value),
-                FilterOperator::Contains => $filtered->whereLike(
-                    $column,
-                    '%' . self::escapeLikePattern(self::singleValue($term)) . '%',
-                ),
+                FilterOperator::Contains => $filtered->whereLike($column, LikePattern::contains(self::singleValue($term))),
             };
         }
 
@@ -100,7 +97,7 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
             foreach ($criteria->searchFields as $field) {
                 $columns[] = $this->columnFor($modelClass, $field, $fieldMap);
             }
-            $filtered->whereAnyLike($columns, '%' . self::escapeLikePattern((string) $criteria->q) . '%');
+            $filtered->whereAnyLike($columns, LikePattern::contains((string) $criteria->q));
         }
 
         // resolveMode() counts to decide; page AND cursor mode need the same
@@ -471,11 +468,6 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
     }
 
     /**
-     * Escape LIKE wildcards in user-supplied terms so they match
-     * literally (MySQL default escape character `\`). The pattern is
-     * still bound as a parameter — this only neutralizes `%`/`_`.
-     */
-    /**
      * The one value of a single-valued operator. The filter parser hands a
      * list to `in` only; a list here is a term built by hand.
      */
@@ -490,10 +482,5 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
         }
 
         return $term->value;
-    }
-
-    private static function escapeLikePattern(string $value): string
-    {
-        return addcslashes($value, '\\%_');
     }
 }
