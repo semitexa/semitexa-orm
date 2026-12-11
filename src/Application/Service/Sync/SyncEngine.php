@@ -442,6 +442,8 @@ class SyncEngine
                 }
             }
         } catch (\Throwable $e) {
+            // BEGIN ran but what follows it threw (a slow-query logger): the connection says the transaction is there, and it is ours.
+            $opened = $opened || ($useTransaction && $adapter instanceof ReportsOpenTransactionInterface && $adapter->inTransaction());
             if ($opened) {
                 try {
                     if ($txConnection !== null) {

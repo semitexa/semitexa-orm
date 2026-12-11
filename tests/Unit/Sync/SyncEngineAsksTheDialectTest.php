@@ -13,6 +13,9 @@ use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\DialectAwareInterface;
 use Semitexa\Orm\Adapter\QueryResult;
 use Semitexa\Orm\Adapter\SqlDialect;
+use Semitexa\Orm\Adapter\SlowQueryLog;
+use Semitexa\Core\Log\LoggerInterface;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Orm\Adapter\ServerCapability;
 use Semitexa\Orm\Adapter\SqliteAdapter;
 use Semitexa\Orm\Application\Service\Sync\SyncEngine;
@@ -162,6 +165,54 @@ final class SyncEngineAsksTheDialectTest extends TestCase
         self::assertTrue($pdo->inTransaction(), 'the caller\'s transaction is still open');
         self::assertSame(3, self::rowCount($pdo));
         $pdo->rollBack();
+    }
+
+    /**
+     * Review, orm#145: BEGIN ran, then the slow-query log after it threw, and
+     * SyncEngine took the transaction for not opened: the held connection
+     * kept an abandoned transaction.
+     */
+    #[Test]
+    public function a_begin_whose_log_threw_is_still_rolled_back(): void
+    {
+        $pdo = self::itemsWithDuplicateCodes();
+        $threshold = new \ReflectionProperty(SlowQueryLog::class, 'thresholdMs');
+        $slot = new \ReflectionProperty(StaticLoggerBridge::class, 'logger');
+        $savedLogger = $slot->getValue();
+        $threshold->setValue(null, 0.000001);
+        StaticLoggerBridge::set(new class implements LoggerInterface {
+            public function warning(string $message, array $context = []): void
+            {
+                if (($context['sql'] ?? null) === 'BEGIN') {
+                    throw new \RuntimeException('the log is down');
+                }
+            }
+
+            public function error(string $message, array $context = []): void {}
+
+            public function critical(string $message, array $context = []): void {}
+
+            public function info(string $message, array $context = []): void {}
+
+            public function notice(string $message, array $context = []): void {}
+
+            public function debug(string $message, array $context = []): void {}
+        });
+        try {
+            $engine = new SyncEngine(new SingleConnectionAdapter($pdo, '3.41.0'));
+            try {
+                $engine->execute($engine->buildPlan(self::replaceKeyWithCode()), allowDestructive: true);
+                self::fail('the log threw');
+            } catch (\RuntimeException $e) {
+                self::assertSame('the log is down', $e->getMessage());
+            }
+        } finally {
+            SlowQueryLog::resetForTests();
+            $slot->setValue(null, $savedLogger);
+        }
+
+        self::assertFalse($pdo->inTransaction(), 'no abandoned transaction on the held connection');
+        self::assertSame('CREATE UNIQUE INDEX "idx_items_key" ON "items" ("title")', self::indexSql($pdo));
     }
 
     #[Test]
