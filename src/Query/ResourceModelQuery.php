@@ -96,35 +96,13 @@ final class ResourceModelQuery
     /** @api */
     public function where(ColumnRef $column, Operator $operator, mixed $value): self
     {
-        $this->assertColumnBelongsToCurrentResourceModel($column);
-        $param = $this->nextParam();
-        $this->wheres[] = [
-            'kind' => 'comparison',
-            'connector' => 'AND',
-            'column' => $column,
-            'operator' => $operator,
-            'param' => $param,
-            'value' => $this->normalizeComparisonValue($column, NullComparison::refuse($column->propertyName, $value)),
-        ];
-
-        return $this;
+        return $this->comparison($column, $operator, $value);
     }
 
     /** @api */
     public function orWhere(ColumnRef $column, Operator $operator, mixed $value): self
     {
-        $this->assertColumnBelongsToCurrentResourceModel($column);
-        $param = $this->nextParam();
-        $this->wheres[] = [
-            'kind' => 'comparison',
-            'connector' => 'OR',
-            'column' => $column,
-            'operator' => $operator,
-            'param' => $param,
-            'value' => $this->normalizeComparisonValue($column, NullComparison::refuse($column->propertyName, $value)),
-        ];
-
-        return $this;
+        return $this->comparison($column, $operator, $value, 'OR');
     }
 
     /** @api */
@@ -193,7 +171,7 @@ final class ResourceModelQuery
     /** @api A LikePattern matches its term literally (ESCAPE '!'); a string is sent as written. */
     public function whereLike(ColumnRef $column, string|LikePattern $pattern): self
     {
-        return $this->likeComparison($column, Operator::Like, $pattern);
+        return $this->comparison($column, Operator::Like, $pattern instanceof LikePattern ? $pattern->pattern : $pattern, escape: $pattern instanceof LikePattern);
     }
 
     /**
@@ -244,15 +222,27 @@ final class ResourceModelQuery
     /** @api A LikePattern matches its term literally (ESCAPE '!'); a string is sent as written. */
     public function whereNotLike(ColumnRef $column, string|LikePattern $pattern): self
     {
-        return $this->likeComparison($column, Operator::NotLike, $pattern);
+        return $this->comparison($column, Operator::NotLike, $pattern instanceof LikePattern ? $pattern->pattern : $pattern, escape: $pattern instanceof LikePattern);
     }
 
-    private function likeComparison(ColumnRef $column, Operator $operator, string|LikePattern $pattern): self
+    /**
+     * One comparison clause; $escape marks a LikePattern's, rendered with its ESCAPE.
+     *
+     * @param 'AND'|'OR' $connector
+     */
+    private function comparison(ColumnRef $column, Operator $operator, mixed $value, string $connector = 'AND', bool $escape = false): self
     {
-        $this->where($column, $operator, $pattern instanceof LikePattern ? $pattern->pattern : $pattern);
-        if ($pattern instanceof LikePattern) {
-            $this->wheres[array_key_last($this->wheres)]['escape'] = true;
-        }
+        $this->assertColumnBelongsToCurrentResourceModel($column);
+        $param = $this->nextParam();
+        $where = [
+            'kind' => 'comparison',
+            'connector' => $connector,
+            'column' => $column,
+            'operator' => $operator,
+            'param' => $param,
+            'value' => $this->normalizeComparisonValue($column, NullComparison::refuse($column->propertyName, $value)),
+        ];
+        $this->wheres[] = $escape ? $where + ['escape' => true] : $where;
 
         return $this;
     }
