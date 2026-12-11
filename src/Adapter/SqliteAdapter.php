@@ -18,7 +18,7 @@ use Semitexa\Orm\Application\Service\Transaction\SharedTestTransaction;
  * - SQLite version detection via sqlite_version()
  * - Simpler execution model (no Swoole coroutine concerns)
  */
-class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, HoldsOneConnectionInterface
+class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, HoldsOneConnectionInterface, ReportsOpenTransactionInterface
 {
     public function dialect(): SqlDialect
     {
@@ -167,6 +167,12 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
     public function lastInsertId(): string
     {
         return '0';
+    }
+
+    /** Whether the connection is inside a transaction (pdo_sqlite also reports a raw BEGIN). */
+    public function inTransaction(): bool
+    {
+        return $this->getConnection()->inTransaction();
     }
 
     /**

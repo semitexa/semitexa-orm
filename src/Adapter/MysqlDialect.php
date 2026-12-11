@@ -16,6 +16,13 @@ final class MysqlDialect implements SqlDialect
         return SqlIdentifier::BACKTICK;
     }
 
+    public function supports(ServerCapability $capability, string $serverVersion): bool
+    {
+        $minVersion = ServerCapability::minimumVersions()[$capability->value] ?? null;
+
+        return $minVersion !== null && version_compare($serverVersion, $minVersion, '>=');
+    }
+
     public function usesConnectionPool(): bool
     {
         return true;

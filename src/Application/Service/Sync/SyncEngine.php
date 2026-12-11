@@ -10,9 +10,11 @@ use Semitexa\Orm\Domain\Model\ExecutionPlan;
 
 use Semitexa\Orm\Adapter\ConnectionPoolInterface;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\ReportsOpenTransactionInterface;
 use Semitexa\Orm\Application\Service\Persistence\ReplicatedWriteGuard;
 use Semitexa\Orm\Application\Service\Transaction\SingleConnectionAdapter;
 use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Domain\Model\ColumnDefinition;
@@ -412,13 +414,13 @@ class SyncEngine
         ?\PDO $txConnection = null,
     ): array {
         $executed = [];
+        // A transaction the caller holds is the boundary; only one this call opened is ended by it.
+        $useTransaction = $useTransaction && !($adapter instanceof ReportsOpenTransactionInterface && $adapter->inTransaction());
+        $opened = false;
         try {
             if ($useTransaction) {
-                if ($txConnection !== null) {
-                    $txConnection->beginTransaction();
-                } else {
-                    $adapter->query($isSqlite ? 'BEGIN' : 'START TRANSACTION');
-                }
+                $txConnection !== null ? $txConnection->beginTransaction() : $adapter->query($isSqlite ? 'BEGIN' : 'START TRANSACTION');
+                $opened = true;
             }
 
             foreach ($operations as $operation) {
@@ -432,7 +434,7 @@ class SyncEngine
                 $executed[] = $operation;
             }
 
-            if ($useTransaction) {
+            if ($opened) {
                 if ($txConnection !== null) {
                     $txConnection->commit();
                 } else {
@@ -440,8 +442,9 @@ class SyncEngine
                 }
             }
         } catch (\Throwable $e) {
-            if ($useTransaction) {
-                try {
+            try {
+                // BEGIN ran but what follows it threw (a slow-query logger): the connection says the transaction is there, and it is ours.
+                if ($opened || ($useTransaction && $adapter instanceof ReportsOpenTransactionInterface && $adapter->inTransaction())) {
                     if ($txConnection !== null) {
                         if ($txConnection->inTransaction()) {
                             $txConnection->rollBack();
@@ -449,10 +452,10 @@ class SyncEngine
                     } else {
                         $adapter->query('ROLLBACK');
                     }
-                } catch (\Throwable) {
-                    // A failed ROLLBACK (dead connection) must not mask the
-                    // original failure — that is the exception worth seeing.
                 }
+            } catch (\Throwable) {
+                // A failed ROLLBACK or state check (dead connection) must not mask the
+                // original failure — that is the exception worth seeing.
             }
             throw $e;
         }
@@ -490,15 +493,13 @@ class SyncEngine
                 // SQLite: INTEGER PRIMARY KEY implies AUTOINCREMENT behavior
                 // Already handled in generateColumnDdl
             } else {
-                $q = $isSqlite ? SqlIdentifier::DOUBLE_QUOTE : SqlIdentifier::BACKTICK;
-                $lines[] = '  PRIMARY KEY (' . SqlIdentifier::quote($pk->name, $q) . ')';
+                $lines[] = '  PRIMARY KEY (' . SqlIdentifier::quote($pk->name, $this->quoteChar()) . ')';
             }
         }
 
         foreach ($table->getIndexes() as $index) {
             $name = $index->name ?? $this->generateIndexName($table->name, $index->columns, $index->unique);
-            $q = $isSqlite ? SqlIdentifier::DOUBLE_QUOTE : SqlIdentifier::BACKTICK;
-            $cols = implode(', ', SqlIdentifier::quoteAll($index->columns, $q));
+            $cols = implode(', ', SqlIdentifier::quoteAll($index->columns, $this->quoteChar()));
             if ($isSqlite) {
                 // SQLite: indexes are created separately, not inline in CREATE TABLE
                 // We'll handle them after table creation
@@ -511,7 +512,7 @@ class SyncEngine
         // Add inline FK constraints for SQLite (must be in CREATE TABLE)
         if ($isSqlite) {
             foreach ($table->getForeignKeys() as $fk) {
-                $d = SqlIdentifier::DOUBLE_QUOTE;
+                $d = $this->quoteChar();
                 $lines[] = '  FOREIGN KEY (' . SqlIdentifier::quote($fk->column, $d) . ') REFERENCES '
                     . SqlIdentifier::quote($fk->referencedTable, $d)
                     . '(' . SqlIdentifier::quote($fk->referencedColumn, $d) . ')'
@@ -522,7 +523,7 @@ class SyncEngine
         $body = implode(",\n", $lines);
 
         if ($isSqlite) {
-            $quoted = SqlIdentifier::quote($table->name, SqlIdentifier::DOUBLE_QUOTE);
+            $quoted = SqlIdentifier::quote($table->name, $this->quoteChar());
 
             return "CREATE TABLE {$quoted} (\n{$body}\n)";
         }
@@ -863,19 +864,15 @@ class SyncEngine
         return $prefix . '_' . $tableName . '_' . implode('_', $columns);
     }
 
-    /**
-     * Check if the current adapter is SQLite.
-     */
+    /** Asked of the dialect: as `instanceof SqliteAdapter`, a held SQLite connection got MySQL DDL. */
     private function isSqlite(): bool
     {
-        return $this->adapter instanceof \Semitexa\Orm\Adapter\SqliteAdapter;
+        return DialectResolver::for($this->adapter)->name() === 'sqlite';
     }
 
-    /**
-     * Get the quote character for the current database.
-     */
+    /** The identifier quote the connection's dialect declares. */
     private function quoteChar(): string
     {
-        return $this->isSqlite() ? '"' : '`';
+        return DialectResolver::for($this->adapter)->identifierQuote();
     }
 }

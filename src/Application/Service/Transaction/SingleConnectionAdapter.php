@@ -9,6 +9,7 @@ use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Adapter\SqlDialect;
 use Semitexa\Orm\Application\Service\Persistence\ReplicatedWriteGuard;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\ReportsOpenTransactionInterface;
 use Semitexa\Orm\Adapter\DriverErrorClassifier;
 use Semitexa\Orm\Adapter\QueryRecorder;
 use Semitexa\Orm\Adapter\SlowQueryLog;
@@ -20,7 +21,7 @@ use Semitexa\Orm\Adapter\ServerCapability;
  * Adapter that wraps a single PDO connection (not a pool).
  * Used inside TransactionManager to ensure all operations run on the same connection.
  */
-class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterInterface
+class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterInterface, ReportsOpenTransactionInterface
 {
     /** A transaction's own connection: the dialect is its PDO driver's, whatever adapter opened it. */
     public function dialect(): SqlDialect
@@ -53,14 +54,20 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
         private readonly ?TransactionEnded $ended = null,
     ) {}
 
+    /**
+     * Asked of the held connection's dialect: a SQLite version compared with
+     * MySQL's 8.0 thresholds said no to AtomicDdl, and SyncEngine then replaced
+     * an index outside a transaction (review, orm#145).
+     */
     public function supports(ServerCapability $capability): bool
     {
-        $minVersion = ServerCapability::minimumVersions()[$capability->value] ?? null;
-        if ($minVersion === null) {
-            return false;
-        }
+        return $this->dialect()->supports($capability, $this->serverVersion);
+    }
 
-        return version_compare($this->serverVersion, $minVersion, '>=');
+    /** Whether the held connection is inside a transaction its owner opened. */
+    public function inTransaction(): bool
+    {
+        return $this->connection->inTransaction();
     }
 
     /**

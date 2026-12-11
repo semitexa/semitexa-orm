@@ -17,6 +17,11 @@ final class SqliteDialect implements SqlDialect
         return SqlIdentifier::DOUBLE_QUOTE;
     }
 
+    public function supports(ServerCapability $capability, string $serverVersion): bool
+    {
+        return $capability->isSupportedBySqlite();
+    }
+
     public function usesConnectionPool(): bool
     {
         return false;
