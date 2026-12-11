@@ -5,7 +5,7 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.11.2245 — 2026-12-11
 
 ### Changed
 - `SyncEngine` and `SmartUpsert` take the identifier quote from the connection's dialect (`SqlDialect::identifierQuote()`), and `SyncEngine` asks the dialect whether it speaks SQLite instead of checking for `SqliteAdapter`. A SQLite connection held by a `SingleConnectionAdapter` now gets SQLite DDL (it got MySQL's `ALTER TABLE … DROP INDEX`); MySQL and plain SQLite plan the same SQL as before.
