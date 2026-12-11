@@ -53,14 +53,20 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
         private readonly ?TransactionEnded $ended = null,
     ) {}
 
+    /**
+     * Asked of the held connection's dialect: a SQLite version compared with
+     * MySQL's 8.0 thresholds said no to AtomicDdl, and SyncEngine then replaced
+     * an index outside a transaction (review, orm#145).
+     */
     public function supports(ServerCapability $capability): bool
     {
-        $minVersion = ServerCapability::minimumVersions()[$capability->value] ?? null;
-        if ($minVersion === null) {
-            return false;
-        }
+        return $this->dialect()->supports($capability, $this->serverVersion);
+    }
 
-        return version_compare($this->serverVersion, $minVersion, '>=');
+    /** Whether the held connection is inside a transaction its owner opened. */
+    public function inTransaction(): bool
+    {
+        return $this->connection->inTransaction();
     }
 
     /**

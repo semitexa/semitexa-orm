@@ -413,6 +413,10 @@ class SyncEngine
         ?\PDO $txConnection = null,
     ): array {
         $executed = [];
+        // A transaction the caller holds on this connection is the boundary (a second BEGIN fails on SQLite).
+        if ($useTransaction && $adapter instanceof SingleConnectionAdapter && $adapter->inTransaction()) {
+            $useTransaction = false;
+        }
         try {
             if ($useTransaction) {
                 if ($txConnection !== null) {
@@ -862,17 +866,13 @@ class SyncEngine
         return $prefix . '_' . $tableName . '_' . implode('_', $columns);
     }
 
-    /**
-     * Whether the connection speaks SQLite: asked of its dialect, so an adapter
-     * holding a SQLite connection (SingleConnectionAdapter) is one too. As
-     * `instanceof SqliteAdapter` it got MySQL's ALTER TABLE … DROP INDEX.
-     */
+    /** Asked of the dialect: as `instanceof SqliteAdapter`, a held SQLite connection got MySQL DDL. */
     private function isSqlite(): bool
     {
         return DialectResolver::for($this->adapter)->name() === 'sqlite';
     }
 
-    /** The identifier quote the connection's dialect declares (ORM step 2: quoting). */
+    /** The identifier quote the connection's dialect declares. */
     private function quoteChar(): string
     {
         return DialectResolver::for($this->adapter)->identifierQuote();

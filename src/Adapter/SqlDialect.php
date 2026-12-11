@@ -22,6 +22,13 @@ interface SqlDialect
     /** The character this database quotes an identifier with. */
     public function identifierQuote(): string;
 
+    /**
+     * Whether a server of $serverVersion has $capability. MySQL compares the
+     * version with ServerCapability::minimumVersions(); SQLite's version is its
+     * own numbering, so it answers from isSupportedBySqlite().
+     */
+    public function supports(ServerCapability $capability, string $serverVersion): bool;
+
     /** Whether connections come from a pool (MySQL) or are one file handle (SQLite). */
     public function usesConnectionPool(): bool;
 
