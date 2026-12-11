@@ -34,13 +34,13 @@ use Semitexa\Orm\Domain\Model\ColumnDefinition;
  * branch can clone ResourceModelQuery and adjust limit/offset on the clone.
  *
  * @phpstan-type SqlCondition array{connector: 'AND'|'OR', sql: string}
- * @phpstan-type WhereComparison array{kind: 'comparison', connector: 'AND'|'OR', column: ColumnRef, operator: Operator, param: string, value: mixed}
+ * @phpstan-type WhereComparison array{kind: 'comparison', connector: 'AND'|'OR', column: ColumnRef, operator: Operator, param: string, value: mixed, escape?: true}
  * @phpstan-type WhereNull array{kind: 'null', connector: 'AND'|'OR', column: ColumnRef, negated: bool}
  * @phpstan-type WhereIn array{kind: 'in', connector: 'AND'|'OR', column: ColumnRef, negated: bool, params: list<string>, values: list<mixed>}
  * @phpstan-type WhereBetween array{kind: 'between', connector: 'AND'|'OR', column: ColumnRef, fromParam: string, toParam: string, from: mixed, to: mixed}
  * @phpstan-type WhereRaw array{kind: 'raw', connector: 'AND'|'OR', sql: string, params: array<string, mixed>}
  * @phpstan-type WhereGroupMember array{column: ColumnRef, param: string, value: mixed}
- * @phpstan-type WhereGroup array{kind: 'group', connector: 'AND'|'OR', operator: Operator, members: list<WhereGroupMember>}
+ * @phpstan-type WhereGroup array{kind: 'group', connector: 'AND'|'OR', operator: Operator, members: list<WhereGroupMember>, escape?: true}
  * @phpstan-type WhereClause WhereComparison|WhereNull|WhereIn|WhereBetween|WhereRaw|WhereGroup
  */
 final class ResourceModelQuery
@@ -96,35 +96,13 @@ final class ResourceModelQuery
     /** @api */
     public function where(ColumnRef $column, Operator $operator, mixed $value): self
     {
-        $this->assertColumnBelongsToCurrentResourceModel($column);
-        $param = $this->nextParam();
-        $this->wheres[] = [
-            'kind' => 'comparison',
-            'connector' => 'AND',
-            'column' => $column,
-            'operator' => $operator,
-            'param' => $param,
-            'value' => $this->normalizeComparisonValue($column, NullComparison::refuse($column->propertyName, $value)),
-        ];
-
-        return $this;
+        return $this->comparison($column, $operator, $value);
     }
 
     /** @api */
     public function orWhere(ColumnRef $column, Operator $operator, mixed $value): self
     {
-        $this->assertColumnBelongsToCurrentResourceModel($column);
-        $param = $this->nextParam();
-        $this->wheres[] = [
-            'kind' => 'comparison',
-            'connector' => 'OR',
-            'column' => $column,
-            'operator' => $operator,
-            'param' => $param,
-            'value' => $this->normalizeComparisonValue($column, NullComparison::refuse($column->propertyName, $value)),
-        ];
-
-        return $this;
+        return $this->comparison($column, $operator, $value, 'OR');
     }
 
     /** @api */
@@ -190,10 +168,10 @@ final class ResourceModelQuery
         return $this;
     }
 
-    /** @api */
-    public function whereLike(ColumnRef $column, string $pattern): self
+    /** @api A LikePattern matches its term literally (ESCAPE '!'); a string is sent as written. */
+    public function whereLike(ColumnRef $column, string|LikePattern $pattern): self
     {
-        return $this->where($column, Operator::Like, $pattern);
+        return $this->comparison($column, Operator::Like, $pattern instanceof LikePattern ? $pattern->pattern : $pattern, escape: $pattern instanceof LikePattern);
     }
 
     /**
@@ -207,15 +185,16 @@ final class ResourceModelQuery
      * (one term over N declared fields). It is deliberately ONE flat
      * grouping — not a nested boolean builder: members are always
      * LIKE comparisons, always OR-joined inside, always AND-joined
-     * outside. Patterns are bound as parameters; callers escape LIKE
-     * wildcards in user input themselves.
+     * outside. Patterns are bound as parameters; a LikePattern matches its
+     * term literally, a string is sent as written.
      *
      * @param list<ColumnRef> $columns at least one; an empty list is refused
      *
      * @api
      */
-    public function whereAnyLike(array $columns, string $pattern): self
+    public function whereAnyLike(array $columns, string|LikePattern $pattern): self
     {
+        $value = $pattern instanceof LikePattern ? $pattern->pattern : $pattern;
         if ($columns === []) {
             throw new \InvalidArgumentException('whereAnyLike() expects at least one column.');
         }
@@ -226,7 +205,7 @@ final class ResourceModelQuery
             $members[] = [
                 'column' => $column,
                 'param'  => $this->nextParam('g'),
-                'value'  => $this->normalizeComparisonValue($column, $pattern),
+                'value'  => $this->normalizeComparisonValue($column, $value),
             ];
         }
 
@@ -235,15 +214,37 @@ final class ResourceModelQuery
             'connector' => 'AND',
             'operator' => Operator::Like,
             'members' => $members,
-        ];
+        ] + ($pattern instanceof LikePattern ? ['escape' => true] : []);
 
         return $this;
     }
 
-    /** @api */
-    public function whereNotLike(ColumnRef $column, string $pattern): self
+    /** @api A LikePattern matches its term literally (ESCAPE '!'); a string is sent as written. */
+    public function whereNotLike(ColumnRef $column, string|LikePattern $pattern): self
     {
-        return $this->where($column, Operator::NotLike, $pattern);
+        return $this->comparison($column, Operator::NotLike, $pattern instanceof LikePattern ? $pattern->pattern : $pattern, escape: $pattern instanceof LikePattern);
+    }
+
+    /**
+     * One comparison clause; $escape marks a LikePattern's, rendered with its ESCAPE.
+     *
+     * @param 'AND'|'OR' $connector
+     */
+    private function comparison(ColumnRef $column, Operator $operator, mixed $value, string $connector = 'AND', bool $escape = false): self
+    {
+        $this->assertColumnBelongsToCurrentResourceModel($column);
+        $param = $this->nextParam();
+        $where = [
+            'kind' => 'comparison',
+            'connector' => $connector,
+            'column' => $column,
+            'operator' => $operator,
+            'param' => $param,
+            'value' => $this->normalizeComparisonValue($column, NullComparison::refuse($column->propertyName, $value)),
+        ];
+        $this->wheres[] = $escape ? $where + ['escape' => true] : $where;
+
+        return $this;
     }
 
     /**
@@ -1003,10 +1004,11 @@ final class ResourceModelQuery
         return match ($where['kind']) {
             'comparison' => [
                 sprintf(
-                    '%s %s :%s',
+                    '%s %s :%s%s',
                     SqlIdentifier::quote($where['column']->columnName),
                     $where['operator']->value,
                     $where['param'],
+                    isset($where['escape']) ? " ESCAPE '" . LikePattern::ESCAPE . "'" : '',
                 ),
                 [$where['param'] => $where['value']],
             ],
@@ -1051,10 +1053,11 @@ final class ResourceModelQuery
                 $params = [];
                 foreach ($where['members'] as $member) {
                     $fragments[] = sprintf(
-                        '%s %s :%s',
+                        '%s %s :%s%s',
                         SqlIdentifier::quote($member['column']->columnName),
                         $where['operator']->value,
                         $member['param'],
+                        isset($where['escape']) ? " ESCAPE '" . LikePattern::ESCAPE . "'" : '',
                     );
                     $params[$member['param']] = $member['value'];
                 }

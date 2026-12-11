@@ -49,6 +49,7 @@ final class ApiSurfaceTest extends TestCase
             'Semitexa\Orm\Metadata\RelationRef',
             'Semitexa\Orm\OrmManager::repository()',
             'Semitexa\Orm\Query\Direction',
+            'Semitexa\Orm\Query\LikePattern',
             'Semitexa\Orm\Query\Operator',
             // orm-gap-5-expression-order-group (design: Fable 17.11): grouped and distinct reads on a sub-object.
             'Semitexa\Orm\Query\ResourceModelAggregate::distinctValues()',

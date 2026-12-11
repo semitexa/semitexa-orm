@@ -128,12 +128,12 @@ final class CollectionQueryCompilerTest extends TestCase
 
         $this->assertSame(
             'SELECT COUNT(*) AS __c FROM `collection_pings` '
-            . 'WHERE `label` LIKE :w0 AND (`label` LIKE :g1 OR `body` LIKE :g2)',
+            . 'WHERE `label` LIKE :w0 ESCAPE \'!\' AND (`label` LIKE :g1 ESCAPE \'!\' OR `body` LIKE :g2 ESCAPE \'!\')',
             $adapter->executed[0]['sql'],
         );
         $this->assertSame(
             'SELECT * FROM `collection_pings` '
-            . 'WHERE `label` LIKE :w0 AND (`label` LIKE :g1 OR `body` LIKE :g2) '
+            . 'WHERE `label` LIKE :w0 ESCAPE \'!\' AND (`label` LIKE :g1 ESCAPE \'!\' OR `body` LIKE :g2 ESCAPE \'!\') '
             . 'ORDER BY `created_at` DESC, `id` ASC LIMIT 3 OFFSET 3',
             $adapter->executed[1]['sql'],
         );
@@ -176,7 +176,8 @@ final class CollectionQueryCompilerTest extends TestCase
             self::FIELD_MAP,
         );
 
-        $this->assertSame('%50\\%\\_done%', $adapter->executed[0]['params']['g0']);
+        $this->assertSame('%50!%!_done%', $adapter->executed[0]['params']['g0']);
+        $this->assertStringContainsString("LIKE :g0 ESCAPE '!'", $adapter->executed[0]['sql']);
     }
 
     #[Test]
