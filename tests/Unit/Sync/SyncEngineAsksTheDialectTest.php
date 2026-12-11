@@ -6,6 +6,13 @@ namespace Semitexa\Orm\Tests\Unit\Sync;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Adapter\LoggingAdapter;
+use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Domain\Model\ColumnDefinition;
+use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\DialectAwareInterface;
+use Semitexa\Orm\Adapter\QueryResult;
+use Semitexa\Orm\Adapter\SqlDialect;
 use Semitexa\Orm\Adapter\ServerCapability;
 use Semitexa\Orm\Adapter\SqliteAdapter;
 use Semitexa\Orm\Application\Service\Sync\SyncEngine;
@@ -81,6 +88,82 @@ final class SyncEngineAsksTheDialectTest extends TestCase
         self::assertSame('CREATE UNIQUE INDEX "idx_items_key" ON "items" ("title")', self::indexSql($pdo), 'and the caller decides: rolled back');
     }
 
+    /**
+     * Review, orm#145: a decorator over the held connection hid the caller's
+     * transaction, SyncEngine's BEGIN failed, and its ROLLBACK ended the
+     * caller's transaction with the caller's own writes in it.
+     */
+    #[Test]
+    public function a_logging_decorator_still_leaves_the_caller_transaction_alone(): void
+    {
+        $pdo = self::itemsWithDuplicateCodes();
+        $pdo->beginTransaction();
+        $pdo->exec("INSERT INTO items VALUES (3, 'c', 'z')");
+        $engine = new SyncEngine(new LoggingAdapter(new SingleConnectionAdapter($pdo, '3.41.0')));
+
+        $diff = new SchemaDiff();
+        $diff->addAddColumn('items', new ColumnDefinition(name: 'extra', type: MySqlType::Text, phpType: 'string', nullable: true));
+        $engine->execute($engine->buildPlan($diff));
+
+        self::assertTrue($pdo->inTransaction());
+        self::assertSame(3, self::rowCount($pdo), 'the caller\'s own write is still there');
+        $pdo->rollBack();
+    }
+
+    /** A decorator that cannot tell: SyncEngine's BEGIN fails, and it ends no transaction it did not open. */
+    #[Test]
+    public function a_begin_that_failed_is_not_rolled_back(): void
+    {
+        $pdo = self::itemsWithDuplicateCodes();
+        $pdo->beginTransaction();
+        $pdo->exec("INSERT INTO items VALUES (3, 'c', 'z')");
+        $held = new SingleConnectionAdapter($pdo, '3.41.0');
+        $opaque = new class($held) implements DialectAwareInterface, DatabaseAdapterInterface {
+            public function __construct(private readonly SingleConnectionAdapter $inner) {}
+
+            public function dialect(): SqlDialect
+            {
+                return $this->inner->dialect();
+            }
+
+            public function supports(ServerCapability $capability): bool
+            {
+                return $this->inner->supports($capability);
+            }
+
+            public function getServerVersion(): string
+            {
+                return $this->inner->getServerVersion();
+            }
+
+            public function execute(string $sql, array $params = []): QueryResult
+            {
+                return $this->inner->execute($sql, $params);
+            }
+
+            public function query(string $sql): QueryResult
+            {
+                return $this->inner->query($sql);
+            }
+
+            public function lastInsertId(): string
+            {
+                return $this->inner->lastInsertId();
+            }
+        };
+        $engine = new SyncEngine($opaque);
+
+        try {
+            $engine->execute($engine->buildPlan(self::replaceKeyWithCode()), allowDestructive: true);
+            self::fail('a second BEGIN fails on SQLite');
+        } catch (\PDOException) {
+        }
+
+        self::assertTrue($pdo->inTransaction(), 'the caller\'s transaction is still open');
+        self::assertSame(3, self::rowCount($pdo));
+        $pdo->rollBack();
+    }
+
     #[Test]
     public function a_held_connection_answers_capabilities_from_its_dialect(): void
     {
@@ -116,6 +199,13 @@ final class SyncEngineAsksTheDialectTest extends TestCase
         }
 
         return $names;
+    }
+
+    private static function rowCount(\PDO $pdo): int
+    {
+        $statement = $pdo->query('SELECT COUNT(*) FROM items');
+
+        return $statement === false ? -1 : (int) $statement->fetchColumn();
     }
 
     private static function indexSql(\PDO $pdo): string

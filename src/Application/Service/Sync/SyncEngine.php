@@ -10,6 +10,7 @@ use Semitexa\Orm\Domain\Model\ExecutionPlan;
 
 use Semitexa\Orm\Adapter\ConnectionPoolInterface;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\ReportsOpenTransactionInterface;
 use Semitexa\Orm\Application\Service\Persistence\ReplicatedWriteGuard;
 use Semitexa\Orm\Application\Service\Transaction\SingleConnectionAdapter;
 use Semitexa\Orm\Adapter\MySqlType;
@@ -413,17 +414,13 @@ class SyncEngine
         ?\PDO $txConnection = null,
     ): array {
         $executed = [];
-        // A transaction the caller holds on this connection is the boundary (a second BEGIN fails on SQLite).
-        if ($useTransaction && $adapter instanceof SingleConnectionAdapter && $adapter->inTransaction()) {
-            $useTransaction = false;
-        }
+        // A transaction the caller holds is the boundary; only one this call opened is ended by it.
+        $useTransaction = $useTransaction && !($adapter instanceof ReportsOpenTransactionInterface && $adapter->inTransaction());
+        $opened = false;
         try {
             if ($useTransaction) {
-                if ($txConnection !== null) {
-                    $txConnection->beginTransaction();
-                } else {
-                    $adapter->query($isSqlite ? 'BEGIN' : 'START TRANSACTION');
-                }
+                $txConnection !== null ? $txConnection->beginTransaction() : $adapter->query($isSqlite ? 'BEGIN' : 'START TRANSACTION');
+                $opened = true;
             }
 
             foreach ($operations as $operation) {
@@ -437,7 +434,7 @@ class SyncEngine
                 $executed[] = $operation;
             }
 
-            if ($useTransaction) {
+            if ($opened) {
                 if ($txConnection !== null) {
                     $txConnection->commit();
                 } else {
@@ -445,7 +442,7 @@ class SyncEngine
                 }
             }
         } catch (\Throwable $e) {
-            if ($useTransaction) {
+            if ($opened) {
                 try {
                     if ($txConnection !== null) {
                         if ($txConnection->inTransaction()) {
