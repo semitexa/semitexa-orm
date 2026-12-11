@@ -179,6 +179,7 @@ final class SyncEngineAsksTheDialectTest extends TestCase
         $threshold = new \ReflectionProperty(SlowQueryLog::class, 'thresholdMs');
         $slot = new \ReflectionProperty(StaticLoggerBridge::class, 'logger');
         $savedLogger = $slot->getValue();
+        $savedThreshold = $threshold->getValue();
         $threshold->setValue(null, 0.000001);
         StaticLoggerBridge::set(new class implements LoggerInterface {
             public function warning(string $message, array $context = []): void
@@ -207,7 +208,7 @@ final class SyncEngineAsksTheDialectTest extends TestCase
                 self::assertSame('the log is down', $e->getMessage());
             }
         } finally {
-            SlowQueryLog::resetForTests();
+            $threshold->setValue(null, $savedThreshold);
             $slot->setValue(null, $savedLogger);
         }
 
