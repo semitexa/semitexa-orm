@@ -169,15 +169,15 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
         return '0';
     }
 
-    /**
-     * Get the underlying PDO connection (useful for transactions).
-     */
     /** Whether the connection is inside a transaction (pdo_sqlite also reports a raw BEGIN). */
     public function inTransaction(): bool
     {
         return $this->getConnection()->inTransaction();
     }
 
+    /**
+     * Get the underlying PDO connection (useful for transactions).
+     */
     public function getPdo(): \PDO
     {
         return $this->getConnection();
