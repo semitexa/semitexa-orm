@@ -17,6 +17,7 @@ use Semitexa\Orm\Domain\Model\TableDefinition;
 
 use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Orm\Adapter\DatabaseType;
+use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Adapter\MySqlType;
 use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Attribute\Aggregate;
@@ -733,7 +734,7 @@ class SchemaCollector
      */
     private function resolveDefaultType(): DatabaseType
     {
-        return $this->driver === 'sqlite' ? SqliteType::Varchar : MySqlType::Varchar;
+        return DialectResolver::forDriver($this->driver)->defaultStringType();
     }
 
     /**
@@ -741,7 +742,6 @@ class SchemaCollector
      */
     private function resolveIntType(): DatabaseType
     {
-        return $this->driver === 'sqlite' ? SqliteType::Int : MySqlType::Int;
+        return DialectResolver::forDriver($this->driver)->integerType();
     }
-
 }

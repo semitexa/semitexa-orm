@@ -41,4 +41,27 @@ interface SqlDialect
      * `START TRANSACTION` locks row by row as it goes.
      */
     public function beginWriteTransaction(): string;
+
+    /** The column type a string property gets when it declares none (VARCHAR). */
+    public function defaultStringType(): DatabaseType;
+
+    /** The column type an int property gets when it declares none. */
+    public function integerType(): DatabaseType;
+
+    /**
+     * The query listing this database's own tables (its system tables left
+     * out), each row's name in column `t`, with the parameters it binds.
+     *
+     * @return array{0: string, 1: array<string, string>}
+     */
+    public function tablesQuery(string $database): array;
+
+    /** The statement that turns foreign-key enforcement on or off for this connection. */
+    public function foreignKeyChecks(bool $enabled): string;
+
+    /**
+     * Whether a table that others reference must lose those foreign keys before
+     * it can be dropped while checks are off (MySQL); SQLite drops it as it is.
+     */
+    public function dropsForeignKeysBeforeTables(): bool;
 }
