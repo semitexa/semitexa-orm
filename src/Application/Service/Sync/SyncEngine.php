@@ -442,10 +442,9 @@ class SyncEngine
                 }
             }
         } catch (\Throwable $e) {
-            // BEGIN ran but what follows it threw (a slow-query logger): the connection says the transaction is there, and it is ours.
-            $opened = $opened || ($useTransaction && $adapter instanceof ReportsOpenTransactionInterface && $adapter->inTransaction());
-            if ($opened) {
-                try {
+            try {
+                // BEGIN ran but what follows it threw (a slow-query logger): the connection says the transaction is there, and it is ours.
+                if ($opened || ($useTransaction && $adapter instanceof ReportsOpenTransactionInterface && $adapter->inTransaction())) {
                     if ($txConnection !== null) {
                         if ($txConnection->inTransaction()) {
                             $txConnection->rollBack();
@@ -453,10 +452,10 @@ class SyncEngine
                     } else {
                         $adapter->query('ROLLBACK');
                     }
-                } catch (\Throwable) {
-                    // A failed ROLLBACK (dead connection) must not mask the
-                    // original failure — that is the exception worth seeing.
                 }
+            } catch (\Throwable) {
+                // A failed ROLLBACK or state check (dead connection) must not mask the
+                // original failure — that is the exception worth seeing.
             }
             throw $e;
         }

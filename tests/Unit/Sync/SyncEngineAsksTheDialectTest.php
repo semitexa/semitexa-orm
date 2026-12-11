@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Tests\Unit\Sync;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Adapter\LoggingAdapter;
@@ -172,10 +173,26 @@ final class SyncEngineAsksTheDialectTest extends TestCase
      * SyncEngine took the transaction for not opened: the held connection
      * kept an abandoned transaction.
      */
+    /** @return iterable<string, array{bool}> */
+    public static function connections(): iterable
+    {
+        yield 'held connection' => [true];
+        yield 'SqliteAdapter, the one OrmManager gives SyncEngine' => [false];
+    }
+
     #[Test]
-    public function a_begin_whose_log_threw_is_still_rolled_back(): void
+    #[DataProvider('connections')]
+    public function a_begin_whose_log_threw_is_still_rolled_back(bool $held): void
     {
         $pdo = self::itemsWithDuplicateCodes();
+        $sqlite = new SqliteAdapter('sqlite::memory:');
+        if (!$held) {
+            $pdo = $sqlite->getPdo();
+            $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+            $pdo->exec('CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT, code TEXT)');
+            $pdo->exec('CREATE UNIQUE INDEX "idx_items_key" ON "items" ("title")');
+            $pdo->exec("INSERT INTO items VALUES (1, 'a', 'x'), (2, 'b', 'x')");
+        }
         $threshold = new \ReflectionProperty(SlowQueryLog::class, 'thresholdMs');
         $slot = new \ReflectionProperty(StaticLoggerBridge::class, 'logger');
         $savedLogger = $slot->getValue();
@@ -200,7 +217,7 @@ final class SyncEngineAsksTheDialectTest extends TestCase
             public function debug(string $message, array $context = []): void {}
         });
         try {
-            $engine = new SyncEngine(new SingleConnectionAdapter($pdo, '3.41.0'));
+            $engine = new SyncEngine($held ? new SingleConnectionAdapter($pdo, '3.41.0') : $sqlite);
             try {
                 $engine->execute($engine->buildPlan(self::replaceKeyWithCode()), allowDestructive: true);
                 self::fail('the log threw');
