@@ -27,8 +27,8 @@ final class NoDialectSniffingTest extends TestCase
 
     /** @var array<string, int> */
     private const STILL_GUESSING = [
-        'Application/Service/Schema/SchemaCollector.php' => 5,
-        'Application/Service/Sync/SchemaReset.php' => 2,
+        // The constructor's default driver, and the type family named in an error message.
+        'Application/Service/Schema/SchemaCollector.php' => 3,
         'Application/Service/Sync/SchemaSyncLock.php' => 1,
         'Application/Service/Sync/SyncEngine.php' => 1,
         // The driver a pool lends to (lentConnection): only a pooled dialect has a pool.

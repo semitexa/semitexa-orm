@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Orm\Application\Service\Sync;
 
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 
 /**
@@ -32,9 +33,8 @@ final class SchemaReset
      */
     public function tables(): array
     {
-        $rows = $this->driver === 'sqlite'
-            ? $this->adapter->execute("SELECT name AS t FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'")->rows
-            : $this->adapter->execute("SELECT TABLE_NAME AS t FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = :db AND TABLE_TYPE = 'BASE TABLE'", ['db' => $this->database])->rows;
+        [$sql, $params] = DialectResolver::forDriver($this->driver)->tablesQuery($this->database);
+        $rows = $this->adapter->execute($sql, $params)->rows;
         $tables = [];
         foreach ($rows as $row) {
             $name = $row['t'] ?? $row['T'] ?? null;
@@ -65,10 +65,10 @@ final class SchemaReset
         if ($tables === []) {
             return [];
         }
-        $sqlite = $this->driver === 'sqlite';
-        $this->adapter->execute($sqlite ? 'PRAGMA foreign_keys = OFF' : 'SET FOREIGN_KEY_CHECKS = 0');
+        $dialect = DialectResolver::forDriver($this->driver);
+        $this->adapter->execute($dialect->foreignKeyChecks(false));
         try {
-            if (!$sqlite) {
+            if ($dialect->dropsForeignKeysBeforeTables()) {
                 $this->dropForeignKeys();
             }
             $left = $tables;
@@ -77,7 +77,7 @@ final class SchemaReset
                 $error = null;
                 foreach ($left as $table) {
                     try {
-                        $this->adapter->execute('DROP TABLE IF EXISTS ' . SqlIdentifier::quote($table, $sqlite ? SqlIdentifier::DOUBLE_QUOTE : SqlIdentifier::BACKTICK));
+                        $this->adapter->execute('DROP TABLE IF EXISTS ' . SqlIdentifier::quote($table, $dialect->identifierQuote()));
                     } catch (\Throwable $e) {
                         $failed[] = $table;
                         $error = $e;
@@ -89,7 +89,7 @@ final class SchemaReset
                 $left = $failed;
             }
         } finally {
-            $this->adapter->execute($sqlite ? 'PRAGMA foreign_keys = ON' : 'SET FOREIGN_KEY_CHECKS = 1');
+            $this->adapter->execute($dialect->foreignKeyChecks(true));
         }
 
         return $tables;

@@ -36,4 +36,30 @@ final class SqliteDialect implements SqlDialect
     {
         return $seconds === 0 ? "datetime('now')" : sprintf("datetime('now', '%+d seconds')", $seconds);
     }
+
+    public function defaultStringType(): DatabaseType
+    {
+        return SqliteType::Varchar;
+    }
+
+    public function integerType(): DatabaseType
+    {
+        return SqliteType::Int;
+    }
+
+    /** GLOB, not LIKE: LIKE's `_` matches any character, which spared a user table such as sqliteXorders. */
+    public function tablesQuery(string $database): array
+    {
+        return ["SELECT name AS t FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'", []];
+    }
+
+    public function foreignKeyChecks(bool $enabled): string
+    {
+        return 'PRAGMA foreign_keys = ' . ($enabled ? 'ON' : 'OFF');
+    }
+
+    public function dropsForeignKeysBeforeTables(): bool
+    {
+        return false;
+    }
 }

@@ -8,6 +8,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ## Unreleased
 
 ### Changed
+- `SchemaCollector` and `SchemaReset` ask the dialect for the default column types, the table list, foreign-key checks and whether foreign keys are dropped first, instead of comparing the driver to `'sqlite'`. `SqlDialect` gains `defaultStringType()`, `integerType()`, `tablesQuery()`, `foreignKeyChecks()` and `dropsForeignKeysBeforeTables()`; the SQL each sends is unchanged.
 - `TransactionManager` and `SharedTestTransaction` ask the adapter what it can do instead of checking for `SqliteAdapter`. An adapter that runs every statement on one connection it holds implements the new `HoldsOneConnectionInterface` (`SqliteAdapter` does), and the driver a test transaction is shared under comes from `DialectResolver`. Behaviour is the same on MySQL and SQLite. A third-party adapter with one held connection can implement the interface to get serialised transactions, opened with the statement its dialect names in the new `SqlDialect::beginWriteTransaction()` (`BEGIN IMMEDIATE` on SQLite, `START TRANSACTION` on MySQL).
 
 ## 2026.12.09.2004 — 2026-12-09

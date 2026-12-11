@@ -40,4 +40,29 @@ final class MysqlDialect implements SqlDialect
     {
         return $seconds === 0 ? 'UTC_TIMESTAMP()' : sprintf('(UTC_TIMESTAMP() + INTERVAL %d SECOND)', $seconds);
     }
+
+    public function defaultStringType(): DatabaseType
+    {
+        return MySqlType::Varchar;
+    }
+
+    public function integerType(): DatabaseType
+    {
+        return MySqlType::Int;
+    }
+
+    public function tablesQuery(string $database): array
+    {
+        return ["SELECT TABLE_NAME AS t FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = :db AND TABLE_TYPE = 'BASE TABLE'", ['db' => $database]];
+    }
+
+    public function foreignKeyChecks(bool $enabled): string
+    {
+        return 'SET FOREIGN_KEY_CHECKS = ' . ($enabled ? '1' : '0');
+    }
+
+    public function dropsForeignKeysBeforeTables(): bool
+    {
+        return true;
+    }
 }
