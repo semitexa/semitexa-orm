@@ -8,6 +8,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ## Unreleased
 
 ### Changed
+- `SyncEngine` and `SmartUpsert` take the identifier quote from the connection's dialect (`SqlDialect::identifierQuote()`), and `SyncEngine` asks the dialect whether it speaks SQLite instead of checking for `SqliteAdapter`. A SQLite connection held by a `SingleConnectionAdapter` now gets SQLite DDL (it got MySQL's `ALTER TABLE … DROP INDEX`); MySQL and plain SQLite plan the same SQL as before.
 - An `#[Index]` naming a column its table does not have is a schema error, not a warning: `orm:sync`, `orm:diff` and `ai:verify` refuse it, naming the class, the index and the table's columns. Until now MySQL refused the `CREATE INDEX` at sync, and SQLite silently indexed a constant (it reads an unknown double-quoted name as a string).
 
 ## 2026.12.11.0646 — 2026-12-11

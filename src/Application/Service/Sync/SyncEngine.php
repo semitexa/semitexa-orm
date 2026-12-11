@@ -13,6 +13,7 @@ use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Application\Service\Persistence\ReplicatedWriteGuard;
 use Semitexa\Orm\Application\Service\Transaction\SingleConnectionAdapter;
 use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Domain\Model\ColumnDefinition;
@@ -490,15 +491,13 @@ class SyncEngine
                 // SQLite: INTEGER PRIMARY KEY implies AUTOINCREMENT behavior
                 // Already handled in generateColumnDdl
             } else {
-                $q = $isSqlite ? SqlIdentifier::DOUBLE_QUOTE : SqlIdentifier::BACKTICK;
-                $lines[] = '  PRIMARY KEY (' . SqlIdentifier::quote($pk->name, $q) . ')';
+                $lines[] = '  PRIMARY KEY (' . SqlIdentifier::quote($pk->name, $this->quoteChar()) . ')';
             }
         }
 
         foreach ($table->getIndexes() as $index) {
             $name = $index->name ?? $this->generateIndexName($table->name, $index->columns, $index->unique);
-            $q = $isSqlite ? SqlIdentifier::DOUBLE_QUOTE : SqlIdentifier::BACKTICK;
-            $cols = implode(', ', SqlIdentifier::quoteAll($index->columns, $q));
+            $cols = implode(', ', SqlIdentifier::quoteAll($index->columns, $this->quoteChar()));
             if ($isSqlite) {
                 // SQLite: indexes are created separately, not inline in CREATE TABLE
                 // We'll handle them after table creation
@@ -511,7 +510,7 @@ class SyncEngine
         // Add inline FK constraints for SQLite (must be in CREATE TABLE)
         if ($isSqlite) {
             foreach ($table->getForeignKeys() as $fk) {
-                $d = SqlIdentifier::DOUBLE_QUOTE;
+                $d = $this->quoteChar();
                 $lines[] = '  FOREIGN KEY (' . SqlIdentifier::quote($fk->column, $d) . ') REFERENCES '
                     . SqlIdentifier::quote($fk->referencedTable, $d)
                     . '(' . SqlIdentifier::quote($fk->referencedColumn, $d) . ')'
@@ -522,7 +521,7 @@ class SyncEngine
         $body = implode(",\n", $lines);
 
         if ($isSqlite) {
-            $quoted = SqlIdentifier::quote($table->name, SqlIdentifier::DOUBLE_QUOTE);
+            $quoted = SqlIdentifier::quote($table->name, $this->quoteChar());
 
             return "CREATE TABLE {$quoted} (\n{$body}\n)";
         }
@@ -864,18 +863,18 @@ class SyncEngine
     }
 
     /**
-     * Check if the current adapter is SQLite.
+     * Whether the connection speaks SQLite: asked of its dialect, so an adapter
+     * holding a SQLite connection (SingleConnectionAdapter) is one too. As
+     * `instanceof SqliteAdapter` it got MySQL's ALTER TABLE … DROP INDEX.
      */
     private function isSqlite(): bool
     {
-        return $this->adapter instanceof \Semitexa\Orm\Adapter\SqliteAdapter;
+        return DialectResolver::for($this->adapter)->name() === 'sqlite';
     }
 
-    /**
-     * Get the quote character for the current database.
-     */
+    /** The identifier quote the connection's dialect declares (ORM step 2: quoting). */
     private function quoteChar(): string
     {
-        return $this->isSqlite() ? '"' : '`';
+        return DialectResolver::for($this->adapter)->identifierQuote();
     }
 }

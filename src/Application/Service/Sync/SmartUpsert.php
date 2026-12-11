@@ -76,14 +76,9 @@ class SmartUpsert
             return ['inserted' => 0, 'updated' => 0, 'unchanged' => 0];
         }
 
-        $sqlite = DialectResolver::for($this->adapter)->upsertsWithOnConflict();
-        $this->refuseOverwriteThroughAnotherUniqueKey(
-            $resourceClass,
-            $tableName,
-            $pkColumn,
-            $rows,
-            $sqlite ? SqlIdentifier::DOUBLE_QUOTE : SqlIdentifier::BACKTICK,
-        );
+        $dialect = DialectResolver::for($this->adapter);
+        $sqlite = $dialect->upsertsWithOnConflict();
+        $this->refuseOverwriteThroughAnotherUniqueKey($resourceClass, $tableName, $pkColumn, $rows, $dialect->identifierQuote());
 
         if ($sqlite) {
             return $this->batchUpsertSqlite($tableName, $pkColumn, $rows);
@@ -188,7 +183,7 @@ class SmartUpsert
      */
     private function batchUpsertSqlite(string $table, string $pkColumn, array $rows): array
     {
-        $q         = SqlIdentifier::DOUBLE_QUOTE;
+        $q         = DialectResolver::for($this->adapter)->identifierQuote();
         $columns   = array_keys($rows[0]);
         $valueSets = [];
         $params    = [];
