@@ -100,7 +100,7 @@ final class ResourceModelHydrator
                 $parameters[] = HydrationParameter::column(
                     name: $name,
                     column: $column,
-                    columnDef: $this->toColumnDefinition($column),
+                    columnDef: $column->toDefinition(),
                     allowsNull: $allowsNull,
                     hasDefault: $hasDefault,
                     default: $default,
@@ -265,27 +265,11 @@ final class ResourceModelHydrator
             $plan[] = [
                 'property'   => new \ReflectionProperty($class, $column->propertyName),
                 'columnName' => $column->columnName,
-                'columnDef'  => $this->toColumnDefinition($column),
+                'columnDef'  => $column->toDefinition(),
             ];
         }
 
         return self::$dehydrationPlans[$class] = $plan;
     }
 
-    private function toColumnDefinition(ColumnMetadata $column): ColumnDefinition
-    {
-        return new ColumnDefinition(
-            name: $column->columnName,
-            type: $column->type,
-            phpType: $column->phpType,
-            nullable: $column->nullable,
-            length: $column->length,
-            precision: $column->precision,
-            scale: $column->scale,
-            default: $column->default,
-            isPrimaryKey: $column->isPrimaryKey,
-            pkStrategy: $column->primaryKeyStrategy ?? 'auto',
-            propertyName: $column->propertyName,
-        );
-    }
 }

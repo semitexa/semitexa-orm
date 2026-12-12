@@ -1,0 +1,61 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Orm\Tests\Unit\Owner;
+
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Application\Service\OwnerScopeEscapes;
+
+final class OwnerScopeEscapesTest extends TestCase
+{
+    private string $dir;
+
+    protected function setUp(): void
+    {
+        $this->dir = sys_get_temp_dir() . '/owner-escapes-' . bin2hex(random_bytes(4));
+        mkdir($this->dir . '/nested', 0o777, true);
+    }
+
+    protected function tearDown(): void
+    {
+        foreach (['/nested/Job.php', '/Store.php', '/Notes.txt'] as $file) {
+            @unlink($this->dir . $file);
+        }
+        @rmdir($this->dir . '/nested');
+        @rmdir($this->dir);
+    }
+
+    #[Test]
+    public function every_call_is_listed_and_nothing_else(): void
+    {
+        file_put_contents($this->dir . '/Store.php', <<<'PHP'
+            <?php
+            final class Store
+            {
+                // acrossOwners() in a comment is not a call
+                public function acrossOwners(): void {}
+
+                public function all(): array
+                {
+                    $text = 'acrossOwners(';
+                    return $this->repo
+                        ->acrossOwners($this->token)
+                        ->findBy([]);
+                }
+            }
+            PHP);
+        file_put_contents($this->dir . '/nested/Job.php', "<?php\n\$q = \$r?->acrossOwners(\$t);\n\$q->withOwnerScope(\\Semitexa\\Orm\\Query\\OwnerScope::across(\$t));\n\$s = OwnerScope::of('x');\n");
+        file_put_contents($this->dir . '/Notes.txt', "->acrossOwners(\$t)\n");
+
+        $found = (new OwnerScopeEscapes())->find([$this->dir, $this->dir . '/nested', $this->dir . '/missing']);
+
+        $real = realpath($this->dir);
+        self::assertSame([
+            ['file' => $real . '/Store.php', 'line' => 11],
+            ['file' => $real . '/nested/Job.php', 'line' => 2],
+            ['file' => $real . '/nested/Job.php', 'line' => 3],
+        ], $found);
+    }
+}

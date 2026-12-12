@@ -7,6 +7,12 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 ## Unreleased
 
+### Added
+- `#[OwnerScoped(column: 'owner_id')]` keeps one account's rows apart from another's inside the same tenant. The repository filters every read by the signed-in account of the request, writes that account into the owner column whatever the model holds, and refuses an update or delete of another account's row the same way as a missing one. With nobody signed in and no owner named, the query throws `OwnerScopeMissingException` before any SQL runs. On the repository, `forOwner($id)` names the account (a queued job, a command) and `acrossOwners(SystemScopeToken::issue())` reads every account's rows; a bare query takes the same as `withOwnerScope(OwnerScope::of($id))` or `withOwnerScope(OwnerScope::across($token))`. `withoutTenantScope()` does not lift the owner scope.
+- The account comes from `BindAmbientOwnerListener`, which binds the authenticated request's auth context once authorization ran; a service-authenticated caller (webhook, API credential) gets no account. An owner column of any type works: the id is cast to it (a `Binary(16)` uuid matches its bytes). It is coroutine-local: two requests of one worker never see each other's account, a new coroutine starts with none, and work run after the response keeps the request's.
+- `bin/semitexa orm:owner-escapes [--json]` lists every `acrossOwners()` and `OwnerScope::across()` call in the project and its Semitexa packages, and every owner-scoped model with its owner column. `OwnerScopedModels::all()` gives the same model list to code such as account erasure or export.
+- `upsert()` refuses an owner-scoped model for now. The validator refuses an owner column the model does not declare, or one that is its primary key.
+
 ### Fixed
 - `paginate()` and `paginateAs()` on an ordered query append the primary key, ascending, as the last order term unless it is already one. An order with ties left the order of the tied rows to the database, and MySQL changes it with the OFFSET: on 500 rows ordered by a three-value column, 25 pages of 20 showed 141 rows twice and 141 never. A query with no order and a model with no primary key are unchanged. The extra term can turn a sort that an index covered into a filesort; an index on (order columns, primary key) covers it again.
 - The collection compiler breaks sort ties on the model's primary key, mapped through the field map, instead of a literal `id`, which named a column a model keyed on another property does not have.

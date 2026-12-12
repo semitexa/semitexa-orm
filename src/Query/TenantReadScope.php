@@ -16,11 +16,13 @@ final readonly class TenantReadScope
     private function __construct(
         private mixed $tenantValue,
         private bool $bypass,
+        private OwnerScope $owner,
     ) {}
 
-    public static function from(mixed $tenantValue, ?SystemScopeToken $systemScopeToken): self
+    /** No owner given: the signed-in account, as every read of an #[OwnerScoped] model defaults to. */
+    public static function from(mixed $tenantValue, ?SystemScopeToken $systemScopeToken, ?OwnerScope $owner = null): self
     {
-        return new self($tenantValue, $systemScopeToken !== null);
+        return new self($tenantValue, $systemScopeToken !== null, $owner ?? OwnerScope::ambient());
     }
 
     /**
@@ -30,25 +32,30 @@ final readonly class TenantReadScope
      */
     public function conditionFor(ResourceModelMetadata $metadata): array
     {
-        if ($metadata->tenantPolicy === null || $this->bypass) {
-            return [null, []];
+        $conditions = [];
+        $params = [];
+        if ($metadata->tenantPolicy !== null && !$this->bypass) {
+            if ($this->tenantValue === null) {
+                throw new \LogicException(sprintf(
+                    'Query for tenant-scoped resource model %s requires tenant context. Call forTenant() or withoutTenantScope().',
+                    $metadata->className,
+                ));
+            }
+            $column = $metadata->tenantColumn();
+            if ($column === null) {
+                throw new \LogicException(sprintf('Tenant metadata is missing for %s.', $metadata->className));
+            }
+            $conditions[] = sprintf('%s = :tenant_scope', SqlIdentifier::quote($column->columnName));
+            $params['tenant_scope'] = $this->tenantValue;
+        }
+        // An independent axis: withoutTenantScope() does not lift it, nor
+        // acrossOwners() the tenant. Throws before any SQL when nobody is signed in.
+        $owner = $this->owner->resolveFor($metadata, 'A read');
+        if ($owner !== null) {
+            $conditions[] = sprintf('%s = :owner_scope', SqlIdentifier::quote($owner[0]->columnName));
+            $params['owner_scope'] = $owner[2];
         }
 
-        if ($this->tenantValue === null) {
-            throw new \LogicException(sprintf(
-                'Query for tenant-scoped resource model %s requires tenant context. Call forTenant() or withoutTenantScope().',
-                $metadata->className,
-            ));
-        }
-
-        $column = $metadata->tenantColumn();
-        if ($column === null) {
-            throw new \LogicException(sprintf('Tenant metadata is missing for %s.', $metadata->className));
-        }
-
-        return [
-            sprintf('%s = :tenant_scope', SqlIdentifier::quote($column->columnName)),
-            ['tenant_scope' => $this->tenantValue],
-        ];
+        return $conditions === [] ? [null, []] : [implode(' AND ', $conditions), $params];
     }
 }

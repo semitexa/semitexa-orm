@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Application\Service\Factory;
 
+use Semitexa\Orm\Query\OwnerScope;
 use Semitexa\Orm\Domain\Enum\ResourceChangeOperation;
 use Semitexa\Orm\Metadata\ColumnMetadata;
 use Semitexa\Orm\Metadata\ResourceModelMetadata;
@@ -39,6 +40,8 @@ final class ResourceModelFactory
     private static array $rowsMade = [];
     private bool $filled = false;
     private mixed $tenant = null;
+
+    private ?string $owner = null;
 
     /** @param class-string $resourceModelClass */
     private function __construct(private readonly string $resourceModelClass) {}
@@ -92,6 +95,15 @@ final class ResourceModelFactory
         return $factory;
     }
 
+    /** The account an owner-scoped model belongs to: set on its owner column and passed to the write. */
+    public function forOwner(string $owner): self
+    {
+        $factory = clone $this;
+        $factory->owner = $owner;
+
+        return $factory;
+    }
+
     /** The tenant a tenant-scoped model belongs to: set on its tenant column and passed to the write. */
     public function forTenant(mixed $tenant): self
     {
@@ -134,7 +146,13 @@ final class ResourceModelFactory
         $engine = $orm->getAggregateWriteEngine();
 
         return array_map(
-            fn (object $model): object => $engine->write(ResourceChangeOperation::Insert, $model, $this->tenant),
+            fn (object $model): object => $engine->write(
+                ResourceChangeOperation::Insert,
+                $model,
+                $this->tenant,
+                null,
+                $this->owner !== null ? OwnerScope::of($this->owner) : null,
+            ),
             $this->make(),
         );
     }
@@ -157,6 +175,10 @@ final class ResourceModelFactory
         }
         if ($this->sequence !== null) {
             $given = $given + ($this->sequence)($row);
+        }
+        $ownerColumn = $metadata->ownerColumn();
+        if ($ownerColumn !== null && $this->owner !== null && !array_key_exists($ownerColumn->propertyName, $given)) {
+            $given[$ownerColumn->propertyName] = $this->owner;
         }
         $tenantColumn = $metadata->tenantColumn();
         if ($tenantColumn !== null && $this->tenant !== null && !array_key_exists($tenantColumn->propertyName, $given)) {

@@ -21,9 +21,9 @@ use Semitexa\Orm\Application\Service\Hydration\ResourceModelHydrator;
 use Semitexa\Orm\Application\Service\Mapping\MapperRegistry;
 use Semitexa\Orm\Metadata\RelationKind;
 use Semitexa\Orm\Metadata\RelationMetadata;
-use Semitexa\Orm\Metadata\ColumnMetadata;
 use Semitexa\Orm\Query\DeleteQuery;
 use Semitexa\Orm\Query\InsertQuery;
+use Semitexa\Orm\Query\OwnerScope;
 use Semitexa\Orm\Query\SystemScopeToken;
 use Semitexa\Orm\Metadata\ResourceModelMetadata;
 use Semitexa\Orm\Metadata\ResourceModelMetadataRegistry;
@@ -95,10 +95,11 @@ final class AggregateWriteEngine
         MapperRegistry $mapperRegistry,
         mixed $tenantValue = null,
         ?SystemScopeToken $systemScopeToken = null,
+        ?OwnerScope $ownerScope = null,
     ): object
     {
         $rootResourceModel = $mapperRegistry->mapToSourceModel($domainModel, $resourceModelClass);
-        $rootResourceModel = $this->write(ResourceChangeOperation::Insert, $rootResourceModel, $tenantValue, $systemScopeToken);
+        $rootResourceModel = $this->write(ResourceChangeOperation::Insert, $rootResourceModel, $tenantValue, $systemScopeToken, $ownerScope);
 
         return $mapperRegistry->mapToDomain($rootResourceModel, $domainModel::class);
     }
@@ -121,8 +122,12 @@ final class AggregateWriteEngine
     ): object {
         $resourceModel = $mapperRegistry->mapToSourceModel($domainModel, $resourceModelClass);
         $metadata = $this->metadata($resourceModel::class);
+        if ($metadata->ownerPolicy !== null) {
+            // The colliding row could be another owner's: its key is not theirs to update.
+            throw new \LogicException(sprintf('upsert() on %s: #[OwnerScoped] models are not upserted yet; find the row, then insert() or update().', $metadata->className));
+        }
         $scope = TenantWriteScope::from($tenantValue, $systemScopeToken);
-        $conflict = AggregateUpsert::conflictColumns($metadata, $keyProperties, $this->scopedTenantColumn($metadata, $scope));
+        $conflict = AggregateUpsert::conflictColumns($metadata, $keyProperties, $scope->tenantColumn($metadata));
         // Only a transaction undoes a write the read-back refuses; a uuid key is a fresh one (review, orm#110).
         AggregateUpsert::requireTransaction($metadata, $this->transactions instanceof \Closure ? ($this->transactions)() : $this->transactions);
         if (($pk = $metadata->primaryKeyProperty) !== null && $metadata->column($pk)->primaryKeyStrategy === 'uuid') {
@@ -151,10 +156,11 @@ final class AggregateWriteEngine
         MapperRegistry $mapperRegistry,
         mixed $tenantValue = null,
         ?SystemScopeToken $systemScopeToken = null,
+        ?OwnerScope $ownerScope = null,
     ): object
     {
         $rootResourceModel = $mapperRegistry->mapToSourceModel($domainModel, $resourceModelClass);
-        $updatedResourceModel = $this->write(ResourceChangeOperation::Update, $rootResourceModel, $tenantValue, $systemScopeToken);
+        $updatedResourceModel = $this->write(ResourceChangeOperation::Update, $rootResourceModel, $tenantValue, $systemScopeToken, $ownerScope);
 
         // On a #[Version] resource the row now carries version+1 — return the
         // BUMPED domain so `update($x); update($x);` keeps working. Returning
@@ -179,10 +185,11 @@ final class AggregateWriteEngine
         MapperRegistry $mapperRegistry,
         mixed $tenantValue = null,
         ?SystemScopeToken $systemScopeToken = null,
+        ?OwnerScope $ownerScope = null,
     ): void
     {
         $rootResourceModel = $mapperRegistry->mapToSourceModel($domainModel, $resourceModelClass);
-        $this->write(ResourceChangeOperation::Delete, $rootResourceModel, $tenantValue, $systemScopeToken);
+        $this->write(ResourceChangeOperation::Delete, $rootResourceModel, $tenantValue, $systemScopeToken, $ownerScope);
     }
 
     /**
@@ -200,9 +207,10 @@ final class AggregateWriteEngine
         object $resourceModel,
         mixed $tenantValue = null,
         ?SystemScopeToken $systemScopeToken = null,
+        ?OwnerScope $ownerScope = null,
     ): object
     {
-        $scope = TenantWriteScope::from($tenantValue, $systemScopeToken);
+        $scope = TenantWriteScope::from($tenantValue, $systemScopeToken, $ownerScope);
         $written = $this->atomically(fn (DatabaseAdapterInterface $adapter): object => match ($operation) {
             ResourceChangeOperation::Insert => $this->insertResourceModel($resourceModel, $adapter, $scope),
             ResourceChangeOperation::Update => $this->updateResourceModel($resourceModel, $adapter, $scope),
@@ -410,10 +418,9 @@ final class AggregateWriteEngine
 
         $guards = [sprintf('%s = :__expected_version', SqlIdentifier::quote($metadata->column($metadata->versionProperty)->columnName))];
 
-        $tenantColumn = $this->scopedTenantColumn($metadata, $scope);
-        if ($tenantColumn !== null) {
-            $guards[] = sprintf('%s = :__tenant_scope', SqlIdentifier::quote($tenantColumn->columnName));
-            $params['__tenant_scope'] = $scope->tenantValue;
+        foreach ($scope->guards($metadata) as [$scopeColumn, $scopeParam, $scopeValue]) {
+            $guards[] = sprintf('%s = :%s', SqlIdentifier::quote($scopeColumn->columnName), $scopeParam);
+            $params[$scopeParam] = $scopeValue;
         }
 
         $sql = sprintf(
@@ -466,14 +473,15 @@ final class AggregateWriteEngine
         $pkValue = $row[$pkColumn] ?? $this->propertyValue($resourceModel, $primaryKey);
         unset($row[$pkColumn]);
 
-        $tenantColumn = $this->scopedTenantColumn($metadata, $scope);
+        $scopeGuards = $scope->guards($metadata);
         $tenantGuard = '';
-        if ($tenantColumn !== null) {
-            // Tenant identity is immutable on scoped writes. The trusted scope
-            // narrows the WHERE clause; domain input can never move a row to a
-            // different tenant or target another tenant by primary key alone.
-            unset($row[$tenantColumn->columnName]);
-            $tenantGuard = sprintf(' AND %s = :__tenant_scope', SqlIdentifier::quote($tenantColumn->columnName));
+        foreach ($scopeGuards as [$scopeColumn, $scopeParam]) {
+            // Tenant and owner identity are immutable on scoped writes. The
+            // trusted scope narrows the WHERE clause; domain input can never
+            // move a row to another tenant or owner, or target theirs by
+            // primary key alone.
+            unset($row[$scopeColumn->columnName]);
+            $tenantGuard .= sprintf(' AND %s = :%s', SqlIdentifier::quote($scopeColumn->columnName), $scopeParam);
         }
 
         // Optimistic locking: guard on the #[Version] the caller READ and bump
@@ -503,8 +511,8 @@ final class AggregateWriteEngine
 
         if ($row === []) {
             // Nothing to write, yet a gone row is still a miss (review, orm#138).
-            // A tenant-scoped write was already checked: assertTargetWithinTenantScope.
-            if ($tenantColumn === null) {
+            // A scoped write was already checked: assertTargetWithinTenantScope.
+            if ($scopeGuards === []) {
                 $found = $adapter->execute(sprintf(
                     'SELECT 1 FROM %s WHERE %s = :__pk LIMIT 1',
                     SqlIdentifier::quote($metadata->tableName),
@@ -526,8 +534,8 @@ final class AggregateWriteEngine
         );
 
         $row['__pk'] = $pkValue;
-        if ($tenantColumn !== null) {
-            $row['__tenant_scope'] = $scope->tenantValue;
+        foreach ($scopeGuards as [, $scopeParam, $scopeValue]) {
+            $row[$scopeParam] = $scopeValue;
         }
         if ($versionGuard !== '') {
             $row['__expected_version'] = (int) $expectedVersion;
@@ -561,10 +569,9 @@ final class AggregateWriteEngine
         $assignments = [sprintf('%s = :__deleted_at', SqlIdentifier::quote($softDelete->columnName))];
         $guards = [];
 
-        $tenantColumn = $this->scopedTenantColumn($metadata, $scope);
-        if ($tenantColumn !== null) {
-            $guards[] = sprintf('%s = :__tenant_scope', SqlIdentifier::quote($tenantColumn->columnName));
-            $params['__tenant_scope'] = $scope->tenantValue;
+        foreach ($scope->guards($metadata) as [$scopeColumn, $scopeParam, $scopeValue]) {
+            $guards[] = sprintf('%s = :%s', SqlIdentifier::quote($scopeColumn->columnName), $scopeParam);
+            $params[$scopeParam] = $scopeValue;
         }
 
         // Both conditions, though expectedVersion() already returns null when
@@ -604,10 +611,9 @@ final class AggregateWriteEngine
         $params = ['__pk' => $pkValue];
         $guards = [];
 
-        $tenantColumn = $this->scopedTenantColumn($metadata, $scope);
-        if ($tenantColumn !== null) {
-            $guards[] = sprintf('%s = :__tenant_scope', SqlIdentifier::quote($tenantColumn->columnName));
-            $params['__tenant_scope'] = $scope->tenantValue;
+        foreach ($scope->guards($metadata) as [$scopeColumn, $scopeParam, $scopeValue]) {
+            $guards[] = sprintf('%s = :%s', SqlIdentifier::quote($scopeColumn->columnName), $scopeParam);
+            $params[$scopeParam] = $scopeValue;
         }
 
         // Both conditions, though expectedVersion() already returns null when
@@ -805,9 +811,8 @@ final class AggregateWriteEngine
         $delete = new DeleteQuery($metadata->tableName, $adapter);
         $delete->where($foreignKeyColumn, '=', $foreignKeyValue);
 
-        $tenantColumn = $this->scopedTenantColumn($metadata, $scope);
-        if ($tenantColumn !== null) {
-            $delete->where($tenantColumn->columnName, '=', $scope->tenantValue);
+        foreach ($scope->guards($metadata) as [$scopeColumn, , $scopeValue]) {
+            $delete->where($scopeColumn->columnName, '=', $scopeValue);
         }
 
         $delete->executeWhere();
@@ -818,12 +823,12 @@ final class AggregateWriteEngine
         ResourceModelMetadata $metadata,
         TenantWriteScope $scope,
     ): object {
-        $tenantColumn = $this->scopedTenantColumn($metadata, $scope);
-        if ($tenantColumn === null) {
-            return $resourceModel;
+        // The property takes the id as the model holds it; dehydration casts it.
+        foreach ($scope->guards($metadata) as [$scopeColumn, , , $stampValue]) {
+            $resourceModel = $this->withPropertyValue($resourceModel, $scopeColumn->propertyName, $stampValue);
         }
 
-        return $this->withPropertyValue($resourceModel, $tenantColumn->propertyName, $scope->tenantValue);
+        return $resourceModel;
     }
 
     /**
@@ -841,46 +846,31 @@ final class AggregateWriteEngine
         DatabaseAdapterInterface $adapter,
         TenantWriteScope $scope,
     ): void {
-        $tenantColumn = $this->scopedTenantColumn($metadata, $scope);
-        if ($tenantColumn === null) {
+        $scopeGuards = $scope->guards($metadata);
+        if ($scopeGuards === []) {
             return;
         }
 
         $primaryKey = $this->requirePrimaryKey($metadata);
         $pkColumn = $metadata->column($primaryKey)->columnName;
+        $params = ['__pk' => $this->boundPrimaryKey($resourceModel, $metadata)];
+        $guards = [];
+        foreach ($scopeGuards as [$scopeColumn, $scopeParam, $scopeValue]) {
+            $guards[] = sprintf('%s = :%s', SqlIdentifier::quote($scopeColumn->columnName), $scopeParam);
+            $params[$scopeParam] = $scopeValue;
+        }
         $sql = sprintf(
-            'SELECT 1 FROM %s WHERE %s = :__pk AND %s = :__tenant_scope LIMIT 1%s',
+            'SELECT 1 FROM %s WHERE %s = :__pk AND %s LIMIT 1%s',
             SqlIdentifier::quote($metadata->tableName),
             SqlIdentifier::quote($pkColumn),
-            SqlIdentifier::quote($tenantColumn->columnName),
+            implode(' AND ', $guards),
             $adapter->supports(ServerCapability::LockingReads) ? ' FOR UPDATE' : '',
         );
-        $result = $adapter->execute($sql, [
-            '__pk' => $this->boundPrimaryKey($resourceModel, $metadata),
-            '__tenant_scope' => $scope->tenantValue,
-        ]);
 
-        if ($result->rows === []) {
+        // Another owner's row reads as missing, as another tenant's does.
+        if ($adapter->execute($sql, $params)->rows === []) {
             throw TenantScopeViolationException::forWrite($metadata->className);
         }
-    }
-
-    private function scopedTenantColumn(
-        ResourceModelMetadata $metadata,
-        TenantWriteScope $scope,
-    ): ?ColumnMetadata {
-        if ($metadata->tenantPolicy === null || $scope->bypass) {
-            return null;
-        }
-
-        if ($scope->tenantValue === null) {
-            throw new \LogicException(sprintf(
-                'Write for tenant-scoped resource model %s requires tenant context. Call forTenant() or withoutTenantScope().',
-                $metadata->className,
-            ));
-        }
-
-        return $metadata->tenantColumn();
     }
 
     private function expectedVersion(object $resourceModel, ResourceModelMetadata $metadata): ?int

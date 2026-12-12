@@ -141,6 +141,20 @@ final class ResourceModelMetadataValidator
             }
         }
 
+        if ($metadata->ownerPolicy !== null) {
+            $ownerColumn = $metadata->ownerPolicy->column;
+            if (!$metadata->hasColumn($ownerColumn) && !$this->hasDeclaredColumnName($metadata, $ownerColumn)) {
+                throw new InvalidTenantPolicyException(sprintf(
+                    'Owner policy column "%s" is not a declared column on %s: declare it, or name the one that holds the owning account\'s id in #[OwnerScoped(column: ...)].',
+                    $ownerColumn,
+                    $metadata->className,
+                ));
+            }
+            if ($metadata->primaryKeyProperty !== null && $metadata->ownerColumn()?->propertyName === $metadata->primaryKeyProperty) {
+                throw new InvalidTenantPolicyException(sprintf('The owner column of %s cannot be its primary key.', $metadata->className));
+            }
+        }
+
         if ($metadata->softDelete !== null) {
             if (!$metadata->hasColumn($metadata->softDelete->propertyName)) {
                 throw new InvalidSoftDeleteDeclarationException(sprintf(

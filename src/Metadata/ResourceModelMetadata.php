@@ -25,6 +25,8 @@ final readonly class ResourceModelMetadata
         public bool $replicated = false,
         /** @var list<list<string>> the column names of each #[Index(unique: true)] the model declares */
         public array $uniqueIndexes = [],
+        /** #[OwnerScoped]: rows belong to one account, filtered and stamped like the tenant. */
+        public ?OwnerPolicyMetadata $ownerPolicy = null,
     ) {}
 
     /**
@@ -79,6 +81,25 @@ final readonly class ResourceModelMetadata
             (string) $declared,
             $this->className,
         ));
+    }
+
+    /** The owner column of an #[OwnerScoped] model, by property or column name. */
+    public function ownerColumn(): ?ColumnMetadata
+    {
+        if ($this->ownerPolicy === null) {
+            return null;
+        }
+        $declared = $this->ownerPolicy->column;
+        if ($this->hasColumn($declared)) {
+            return $this->column($declared);
+        }
+        foreach ($this->columnsByProperty as $column) {
+            if ($column->columnName === $declared) {
+                return $column;
+            }
+        }
+
+        throw new \LogicException(sprintf('Owner column %s is not declared on %s.', $declared, $this->className));
     }
 
     /**
