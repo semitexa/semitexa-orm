@@ -33,7 +33,7 @@ class OrmOwnerEscapesCommand extends BaseCommand
     {
         $root = ProjectRoot::get();
         // The project's own code (application, scripts, config, tests) and its Semitexa packages.
-        $directories = [$root . '/src', $root . '/bin', $root . '/config', $root . '/scripts', $root . '/tests'];
+        $directories = [$root . '/src', $root . '/bin', $root . '/config', $root . '/scripts', $root . '/tests', ...self::autoloadRoots($root)];
         foreach ([...(glob($root . '/packages/*/src') ?: []), ...(glob($root . '/vendor/semitexa/*/src') ?: [])] as $directory) {
             $directories[] = $directory;
         }
@@ -68,5 +68,38 @@ class OrmOwnerEscapesCommand extends BaseCommand
     private static function relative(string $path, string $root): string
     {
         return str_starts_with($path, $root . '/') ? substr($path, strlen($root) + 1) : $path;
+    }
+
+    /**
+     * The source roots the project's composer.json autoloads (psr-4, psr-0,
+     * classmap, autoload-dev too), so code kept outside src/ is read as well.
+     *
+     * @return list<string>
+     */
+    private static function autoloadRoots(string $root): array
+    {
+        $manifest = json_decode((string) @file_get_contents($root . '/composer.json'), true);
+        if (!is_array($manifest)) {
+            return [];
+        }
+        $roots = [];
+        foreach (['autoload', 'autoload-dev'] as $section) {
+            $autoload = $manifest[$section] ?? null;
+            if (!is_array($autoload)) {
+                continue;
+            }
+            foreach (['psr-4', 'psr-0', 'classmap'] as $kind) {
+                foreach ((array) ($autoload[$kind] ?? []) as $paths) {
+                    foreach ((array) $paths as $path) {
+                        // A classmap may name a file; the scan walks directories.
+                        if (is_string($path) && $path !== '' && !str_starts_with($path, 'vendor/') && is_dir($root . '/' . $path)) {
+                            $roots[] = $root . '/' . rtrim($path, '/');
+                        }
+                    }
+                }
+            }
+        }
+
+        return $roots;
     }
 }

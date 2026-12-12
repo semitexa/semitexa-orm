@@ -27,12 +27,17 @@ final class OwnerScopedRepositoryMysqlTest extends OwnerScopedRepositoryTest
 
     protected function tearDown(): void
     {
-        if (isset($this->orm)) {
-            try {
-                $this->orm->getAdapter()->execute('DROP TABLE IF EXISTS owned_notes');
-            } finally {
-                $this->orm->shutdown();
+        try {
+            if (isset($this->orm)) {
+                try {
+                    $this->orm->getAdapter()->execute('DROP TABLE IF EXISTS owned_notes');
+                } finally {
+                    $this->orm->shutdown();
+                }
             }
+        } finally {
+            // The base class restores the registrations AmbientOwner::bind() made.
+            parent::tearDown();
         }
     }
 }
