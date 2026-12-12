@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Application\Service;
 
+use Semitexa\Orm\Query\OwnerScope;
+
 /**
  * Every call of acrossOwners() or OwnerScope::across() in the given source trees: each is a read or
  * write that sees every account's rows, so each is a line someone reviews.
@@ -102,13 +104,30 @@ final class OwnerScopeEscapes
             $scope = strcasecmp($token[1], 'across') === 0
                 && $before[0] === T_DOUBLE_COLON
                 && is_array($class)
-                && in_array($class[0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)
-                && isset($aliases[strtolower(substr(strrchr('\\' . $class[1], '\\') ?: '', 1))]);
+                && self::namesOwnerScope($class, $aliases);
             if ($method || $scope) {
                 $lines[] = $token[2];
             }
         }
 
         return $lines;
+    }
+
+    /**
+     * An import alias stands only for an unqualified name; `\App\Scope` is another
+     * class whatever `use ... as Scope` says.
+     *
+     * @param array{int, string, int} $class
+     * @param array<string, true> $aliases
+     */
+    private static function namesOwnerScope(array $class, array $aliases): bool
+    {
+        return match ($class[0]) {
+            T_STRING => isset($aliases[strtolower($class[1])]),
+            T_NAME_FULLY_QUALIFIED => strcasecmp($class[1], '\\' . OwnerScope::class) === 0,
+            // Relative to a namespace import (`Query\OwnerScope`): the class name decides.
+            T_NAME_QUALIFIED => strcasecmp(substr(strrchr($class[1], '\\') ?: '', 1), 'OwnerScope') === 0,
+            default => false,
+        };
     }
 }

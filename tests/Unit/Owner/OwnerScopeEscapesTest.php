@@ -48,7 +48,7 @@ final class OwnerScopeEscapesTest extends TestCase
             PHP);
         file_put_contents($this->dir . '/nested/Job.php', "<?php\n\$q = \$r?->acrossOwners(\$t);\n\$q->withOwnerScope(\\Semitexa\\Orm\\Query\\OwnerScope::across(\$t));\n\$s = OwnerScope::of('x');\n");
         file_put_contents($this->dir . '/Notes.txt', "->acrossOwners(\$t)\n");
-        file_put_contents($this->dir . '/Aliased.php', "<?php\nuse Semitexa\\Orm\\Query\\OwnerScope as Scope;\n\$q->withOwnerScope(Scope::across(\$t));\n\$q->withOwnerScope(Scope::of('x'));\n");
+        file_put_contents($this->dir . '/Aliased.php', "<?php\nuse Semitexa\\Orm\\Query\\OwnerScope as Scope;\n\$q->withOwnerScope(Scope::across(\$t));\n\$q->withOwnerScope(Scope::of('x'));\n\\App\\Scope::across(\$v);\n\\Other\\OwnerScope::across(\$v);\n");
 
         $found = (new OwnerScopeEscapes())->find([$this->dir, $this->dir . '/nested', $this->dir . '/missing']);
 
