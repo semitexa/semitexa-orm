@@ -81,6 +81,7 @@ final class OrmDiffGroupsByTableTest extends TestCase
         $parts = preg_split('/^~ ALTER TABLE `([^`]+)`\R-+\R/m', $text, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [];
         $sections = [];
         for ($i = 1; $i + 1 < count($parts); $i += 2) {
+            self::assertArrayNotHasKey($parts[$i], $sections, "`{$parts[$i]}` has two ALTER TABLE sections");
             $sections[$parts[$i]] = $parts[$i + 1];
         }
         self::assertNotSame([], $sections, 'no section was printed: ' . $text);
