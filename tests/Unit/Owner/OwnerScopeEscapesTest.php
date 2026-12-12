@@ -73,6 +73,31 @@ final class OwnerScopeEscapesTest extends TestCase
     }
 
     #[Test]
+    public function only_the_named_plumbing_of_the_orm_is_left_out(): void
+    {
+        // Review of dev#378: the whole ORM package was skipped, so a new call
+        // anywhere in it was never listed.
+        $orm = $this->dir . '/orm';
+        mkdir($orm . '/src/Repository', 0o777, true);
+        $call = "<?php\n\$repository->acrossOwners(\$token);\n";
+        file_put_contents($orm . '/src/Repository/DomainRepository.php', $call);
+        file_put_contents($orm . '/src/Export.php', $call);
+        try {
+            self::assertSame(
+                [['file' => realpath($orm) . '/src/Export.php', 'line' => 2]],
+                (new OwnerScopeEscapes($orm))->find([$orm . '/src']),
+            );
+            self::assertSame([], (new OwnerScopeEscapes())->find([dirname(__DIR__, 3) . '/src']), 'the ORM\'s own plumbing is not an escape');
+        } finally {
+            @unlink($orm . '/src/Repository/DomainRepository.php');
+            @unlink($orm . '/src/Export.php');
+            @rmdir($orm . '/src/Repository');
+            @rmdir($orm . '/src');
+            @rmdir($orm);
+        }
+    }
+
+    #[Test]
     public function a_file_it_cannot_read_fails_the_audit(): void
     {
         symlink($this->dir . '/missing.php', $this->dir . '/Broken.php');
