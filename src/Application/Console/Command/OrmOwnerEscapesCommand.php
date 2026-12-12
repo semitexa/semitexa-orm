@@ -78,7 +78,16 @@ class OrmOwnerEscapesCommand extends BaseCommand
      */
     private static function autoloadRoots(string $root): array
     {
-        $manifest = json_decode((string) @file_get_contents($root . '/composer.json'), true);
+        $path = $root . '/composer.json';
+        if (!is_file($path)) {
+            return [];
+        }
+        $contents = @file_get_contents($path);
+        // An audit that cannot read the manifest cannot know which roots it misses.
+        if ($contents === false) {
+            throw new \RuntimeException(sprintf('orm:owner-escapes cannot read %s.', $path));
+        }
+        $manifest = json_decode($contents, true);
         if (!is_array($manifest)) {
             return [];
         }

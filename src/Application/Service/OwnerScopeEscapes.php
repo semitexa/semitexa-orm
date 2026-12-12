@@ -71,11 +71,20 @@ final class OwnerScopeEscapes
             $tokens,
             static fn (mixed $t): bool => !is_array($t) || !in_array($t[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true),
         ));
-        // `use Semitexa\Orm\Query\OwnerScope as Scope;`, also grouped
-        // (`use Semitexa\Orm\Query\{OwnerScope as Scope};`): the short names that mean OwnerScope.
-        $aliases = ['ownerscope' => true];
+        // Every import (`use A\B as C;`, also grouped `use A\{B, C as D};`), short
+        // name => full name, and the file's namespace: a class name is resolved
+        // the way PHP resolves it before it is compared with OwnerScope.
+        $imports = [];
+        $namespace = '';
         $count = count($significant);
         foreach ($significant as $i => $token) {
+            if (is_array($token) && $token[0] === T_NAMESPACE) {
+                $name = $significant[$i + 1] ?? null;
+                if (is_array($name) && in_array($name[0], [T_NAME_QUALIFIED, T_STRING], true)) {
+                    $namespace = $name[1];
+                }
+                continue;
+            }
             if (!is_array($token) || $token[0] !== T_USE) {
                 continue;
             }
@@ -84,7 +93,7 @@ final class OwnerScopeEscapes
             $first = $significant[$j] ?? null;
             if (is_array($first) && in_array($first[0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_STRING], true)
                 && is_array($significant[$j + 1] ?? null) && $significant[$j + 1][0] === T_NS_SEPARATOR && ($significant[$j + 2] ?? null) === '{') {
-                $prefix = $first[1] . '\\';
+                $prefix = ltrim($first[1], '\\') . '\\';
                 $j += 3;
             }
             // One import, or each entry of the group up to `}`.
@@ -93,12 +102,12 @@ final class OwnerScopeEscapes
                 if (!is_array($name) || !in_array($name[0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_STRING], true)) {
                     break;
                 }
+                $full = $prefix . ltrim($name[1], '\\');
                 $as = $significant[$j + 1] ?? null;
                 $alias = $significant[$j + 2] ?? null;
                 $aliased = is_array($as) && $as[0] === T_AS && is_array($alias) && $alias[0] === T_STRING;
-                if ($aliased && strcasecmp(ltrim($prefix . $name[1], '\\'), OwnerScope::class) === 0) {
-                    $aliases[strtolower($alias[1])] = true;
-                }
+                $short = $aliased ? $alias[1] : substr(strrchr('\\' . $full, '\\') ?: '', 1);
+                $imports[strtolower($short)] = $full;
                 $j += $aliased ? 2 : 0;
                 if ($prefix === '' || ($significant[$j + 1] ?? null) !== ',') {
                     break;
@@ -122,7 +131,7 @@ final class OwnerScopeEscapes
             $scope = strcasecmp($token[1], 'across') === 0
                 && $before[0] === T_DOUBLE_COLON
                 && is_array($class)
-                && self::namesOwnerScope($class, $aliases);
+                && self::namesOwnerScope($class, $imports, $namespace);
             if ($method || $scope) {
                 $lines[] = $token[2];
             }
@@ -132,20 +141,31 @@ final class OwnerScopeEscapes
     }
 
     /**
-     * An import alias stands only for an unqualified name; `\App\Scope` is another
-     * class whatever `use ... as Scope` says.
+     * Whether a class name, resolved as PHP resolves it, is OwnerScope. An
+     * unqualified name nothing imports is taken to be it (the same namespace,
+     * or a file the scan cannot place): listing one call too many is the safe side.
      *
      * @param array{int, string, int} $class
-     * @param array<string, true> $aliases
+     * @param array<string, string> $imports short name (lower case) => full name
      */
-    private static function namesOwnerScope(array $class, array $aliases): bool
+    private static function namesOwnerScope(array $class, array $imports, string $namespace): bool
     {
-        return match ($class[0]) {
-            T_STRING => isset($aliases[strtolower($class[1])]),
-            T_NAME_FULLY_QUALIFIED => strcasecmp($class[1], '\\' . OwnerScope::class) === 0,
-            // Relative to a namespace import (`Query\OwnerScope`): the class name decides.
-            T_NAME_QUALIFIED => strcasecmp(substr(strrchr($class[1], '\\') ?: '', 1), 'OwnerScope') === 0,
-            default => false,
-        };
+        $name = $class[1];
+        if ($class[0] === T_NAME_FULLY_QUALIFIED) {
+            return strcasecmp(ltrim($name, '\\'), OwnerScope::class) === 0;
+        }
+        if ($class[0] === T_STRING) {
+            $imported = $imports[strtolower($name)] ?? null;
+
+            return $imported !== null ? strcasecmp($imported, OwnerScope::class) === 0 : strcasecmp($name, 'OwnerScope') === 0;
+        }
+        if ($class[0] !== T_NAME_QUALIFIED) {
+            return false;
+        }
+        [$first, $rest] = explode('\\', $name, 2);
+        $imported = $imports[strtolower($first)] ?? null;
+        $full = $imported !== null ? $imported . '\\' . $rest : ($namespace !== '' ? $namespace . '\\' . $name : $name);
+
+        return strcasecmp($full, OwnerScope::class) === 0;
     }
 }

@@ -20,7 +20,7 @@ final class OwnerScopeEscapesTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (['/nested/Job.php', '/Store.php', '/Notes.txt', '/Aliased.php', '/Grouped.php', '/Broken.php'] as $file) {
+        foreach (['/nested/Job.php', '/Store.php', '/Notes.txt', '/Aliased.php', '/Grouped.php', '/Qualified.php', '/Broken.php'] as $file) {
             @unlink($this->dir . $file);
         }
         @rmdir($this->dir . '/nested');
@@ -49,6 +49,8 @@ final class OwnerScopeEscapesTest extends TestCase
         file_put_contents($this->dir . '/nested/Job.php', "<?php\n\$q = \$r?->acrossOwners(\$t);\n\$q->withOwnerScope(\\Semitexa\\Orm\\Query\\OwnerScope::across(\$t));\n\$s = OwnerScope::of('x');\n");
         file_put_contents($this->dir . '/Notes.txt', "->acrossOwners(\$t)\n");
         file_put_contents($this->dir . '/Aliased.php', "<?php\nuse Semitexa\\Orm\\Query\\OwnerScope as Scope;\n\$q->withOwnerScope(Scope::across(\$t));\n\$q->withOwnerScope(Scope::of('x'));\n\\App\\Scope::across(\$v);\n\\Other\\OwnerScope::across(\$v);\n");
+        // A namespace import: Q\OwnerScope is resolved through it.
+        file_put_contents($this->dir . '/Qualified.php', "<?php\nuse App\\Other as Q;\nuse Semitexa\\Orm\\Query as R;\nQ\\OwnerScope::across(\$t);\nR\\OwnerScope::across(\$t);\n");
         // Grouped, and an OwnerScope of another namespace under an alias.
         file_put_contents($this->dir . '/Grouped.php', "<?php\nuse Semitexa\\Orm\\Query\\{AmbientOwner, OwnerScope as S};\nuse App\\Other\\OwnerScope as Elsewhere;\nS::across(\$t);\nElsewhere::across(\$t);\n");
 
@@ -58,6 +60,7 @@ final class OwnerScopeEscapesTest extends TestCase
         self::assertSame([
             ['file' => $real . '/Aliased.php', 'line' => 3],
             ['file' => $real . '/Grouped.php', 'line' => 4],
+            ['file' => $real . '/Qualified.php', 'line' => 5],
             ['file' => $real . '/Store.php', 'line' => 11],
             ['file' => $real . '/nested/Job.php', 'line' => 2],
             ['file' => $real . '/nested/Job.php', 'line' => 3],
