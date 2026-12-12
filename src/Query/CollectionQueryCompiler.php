@@ -258,7 +258,7 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
                 $criteria->sort->toQueryString(),
                 $criteria->filter->toQueryString(),
             );
-            $this->applyKeysetPredicate($windowed, $modelClass, $fieldMap, $effectiveTerms, $cursor);
+            $this->applyKeysetPredicate($windowed, $modelClass, $fieldMap, $effectiveTerms, $cursor, count($effectiveTerms) > count($criteria->sort->terms));
         }
 
         foreach ($effectiveTerms as $term) {
@@ -323,8 +323,12 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
         array $fieldMap,
         array $effectiveTerms,
         CollectionCursor $cursor,
+        bool $tieAppended,
     ): void {
-        $cursorValues = [...$cursor->lastSortKey, $cursor->lastId];
+        // The cursor always carries lastId; it is a term only when the
+        // tie-breaker was appended. A sort that already pins the key (`sort=key`
+        // with `key` mapped onto it) has one term per sort key (orm#146).
+        $cursorValues = $tieAppended ? [...$cursor->lastSortKey, $cursor->lastId] : $cursor->lastSortKey;
 
         // One value per effective term, or the branches below pad with '' and
         // build a window nobody asked for — a silently wrong page rather than
@@ -334,7 +338,7 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
             throw new InvalidCursorException(sprintf(
                 'the cursor carries %d sort key value(s) but this request sorts on %d term(s)',
                 count($cursor->lastSortKey),
-                count($effectiveTerms) - 1,
+                count($effectiveTerms) - ($tieAppended ? 1 : 0),
             ));
         }
 

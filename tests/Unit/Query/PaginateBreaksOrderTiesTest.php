@@ -112,6 +112,35 @@ final class PaginateBreaksOrderTiesTest extends TestCase
         );
     }
 
+    #[Test]
+    public function a_cursor_continues_when_the_sort_already_pins_the_mapped_key(): void
+    {
+        // `key` maps onto the primary key, so no tie-breaker is appended; the
+        // cursor still carries lastId, and was refused as one value too many.
+        $rows = [['id' => 'A', 'label' => 'a', 'body' => 'a', 'created_at' => '2026-06-01 10:00:00'], ['id' => 'B', 'label' => 'b', 'body' => 'b', 'created_at' => '2026-06-01 10:00:00']];
+        $policy = new CollectionPaginationPolicy(mode: 'cursor', defaultPerPage: 1, maxPerPage: 25);
+        $criteria = fn (?string $cursor): CollectionCriteria => new CollectionCriteria(
+            page: CollectionPageRequest::fromQueryParams(null, '1', $policy->defaultPerPage, $policy->maxPerPage),
+            sort: CollectionSortRequest::fromQueryParam('key', ['key']),
+            filter: CollectionFilterRequest::fromQueryParam(null, []),
+            q: null,
+            searchFields: [],
+            cursor: $cursor,
+            policy: $policy,
+            pageWasRequested: false,
+        );
+
+        $first = (new CollectionQueryCompiler())->compile($criteria(null), $this->query(new CollectionFakeAdapter(total: 2, rows: $rows), CollectionPingResourceModel::class), ['key' => 'id']);
+        $next = $first->cursorPage?->nextCursor;
+        self::assertIsString($next);
+
+        $adapter = new CollectionFakeAdapter(total: 2, rows: [$rows[1]]);
+        (new CollectionQueryCompiler())->compile($criteria($next), $this->query($adapter, CollectionPingResourceModel::class), ['key' => 'id']);
+
+        self::assertSame('SELECT * FROM `collection_pings` WHERE (`id` > :raw0) ORDER BY `id` ASC LIMIT 2', $adapter->executed[1]['sql']);
+        self::assertSame(['A'], array_values($adapter->executed[1]['params']));
+    }
+
     /** @param class-string $model */
     private function query(CollectionFakeAdapter $adapter, string $model): ResourceModelQuery
     {
