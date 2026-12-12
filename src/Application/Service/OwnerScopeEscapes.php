@@ -71,21 +71,39 @@ final class OwnerScopeEscapes
             $tokens,
             static fn (mixed $t): bool => !is_array($t) || !in_array($t[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true),
         ));
-        // `use Semitexa\Orm\Query\OwnerScope as Scope;`: the short names that mean OwnerScope.
+        // `use Semitexa\Orm\Query\OwnerScope as Scope;`, also grouped
+        // (`use Semitexa\Orm\Query\{OwnerScope as Scope};`): the short names that mean OwnerScope.
         $aliases = ['ownerscope' => true];
+        $count = count($significant);
         foreach ($significant as $i => $token) {
             if (!is_array($token) || $token[0] !== T_USE) {
                 continue;
             }
-            $name = $significant[$i + 1] ?? null;
-            if (!is_array($name) || !in_array($name[0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_STRING], true)
-                || strcasecmp(substr(strrchr('\\' . $name[1], '\\') ?: '', 1), 'OwnerScope') !== 0) {
-                continue;
+            $prefix = '';
+            $j = $i + 1;
+            $first = $significant[$j] ?? null;
+            if (is_array($first) && in_array($first[0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_STRING], true)
+                && is_array($significant[$j + 1] ?? null) && $significant[$j + 1][0] === T_NS_SEPARATOR && ($significant[$j + 2] ?? null) === '{') {
+                $prefix = $first[1] . '\\';
+                $j += 3;
             }
-            $as = $significant[$i + 2] ?? null;
-            $alias = $significant[$i + 3] ?? null;
-            if (is_array($as) && $as[0] === T_AS && is_array($alias) && $alias[0] === T_STRING) {
-                $aliases[strtolower($alias[1])] = true;
+            // One import, or each entry of the group up to `}`.
+            for (; $j < $count; $j++) {
+                $name = $significant[$j];
+                if (!is_array($name) || !in_array($name[0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_STRING], true)) {
+                    break;
+                }
+                $as = $significant[$j + 1] ?? null;
+                $alias = $significant[$j + 2] ?? null;
+                $aliased = is_array($as) && $as[0] === T_AS && is_array($alias) && $alias[0] === T_STRING;
+                if ($aliased && strcasecmp(ltrim($prefix . $name[1], '\\'), OwnerScope::class) === 0) {
+                    $aliases[strtolower($alias[1])] = true;
+                }
+                $j += $aliased ? 2 : 0;
+                if ($prefix === '' || ($significant[$j + 1] ?? null) !== ',') {
+                    break;
+                }
+                $j++;
             }
         }
         $lines = [];

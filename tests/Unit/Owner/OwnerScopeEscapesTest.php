@@ -20,7 +20,7 @@ final class OwnerScopeEscapesTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (['/nested/Job.php', '/Store.php', '/Notes.txt', '/Aliased.php', '/Broken.php'] as $file) {
+        foreach (['/nested/Job.php', '/Store.php', '/Notes.txt', '/Aliased.php', '/Grouped.php', '/Broken.php'] as $file) {
             @unlink($this->dir . $file);
         }
         @rmdir($this->dir . '/nested');
@@ -49,12 +49,15 @@ final class OwnerScopeEscapesTest extends TestCase
         file_put_contents($this->dir . '/nested/Job.php', "<?php\n\$q = \$r?->acrossOwners(\$t);\n\$q->withOwnerScope(\\Semitexa\\Orm\\Query\\OwnerScope::across(\$t));\n\$s = OwnerScope::of('x');\n");
         file_put_contents($this->dir . '/Notes.txt', "->acrossOwners(\$t)\n");
         file_put_contents($this->dir . '/Aliased.php', "<?php\nuse Semitexa\\Orm\\Query\\OwnerScope as Scope;\n\$q->withOwnerScope(Scope::across(\$t));\n\$q->withOwnerScope(Scope::of('x'));\n\\App\\Scope::across(\$v);\n\\Other\\OwnerScope::across(\$v);\n");
+        // Grouped, and an OwnerScope of another namespace under an alias.
+        file_put_contents($this->dir . '/Grouped.php', "<?php\nuse Semitexa\\Orm\\Query\\{AmbientOwner, OwnerScope as S};\nuse App\\Other\\OwnerScope as Elsewhere;\nS::across(\$t);\nElsewhere::across(\$t);\n");
 
         $found = (new OwnerScopeEscapes())->find([$this->dir, $this->dir . '/nested', $this->dir . '/missing']);
 
         $real = realpath($this->dir);
         self::assertSame([
             ['file' => $real . '/Aliased.php', 'line' => 3],
+            ['file' => $real . '/Grouped.php', 'line' => 4],
             ['file' => $real . '/Store.php', 'line' => 11],
             ['file' => $real . '/nested/Job.php', 'line' => 2],
             ['file' => $real . '/nested/Job.php', 'line' => 3],
