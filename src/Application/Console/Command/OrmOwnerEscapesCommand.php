@@ -19,7 +19,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
  * What can see every account's rows: each acrossOwners() call in the
  * project and its Semitexa packages, and the owner-scoped models.
  */
-#[AsCommand(name: 'orm:owner-escapes', description: 'List every acrossOwners() call and every #[OwnerScoped] model')]
+#[AsCommand(name: 'orm:owner-escapes', description: 'List every acrossOwners() call and every #[OwnerScoped] model (reads src, bin, config, scripts, tests, non-empty autoload roots and the Semitexa packages)')]
 class OrmOwnerEscapesCommand extends BaseCommand
 {
     protected function configure(): void
