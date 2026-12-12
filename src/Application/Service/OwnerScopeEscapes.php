@@ -28,6 +28,14 @@ final class OwnerScopeEscapes
     {
     }
 
+    /** The semitexa/orm package root the plumbing paths are read against. */
+    private function packageRoot(): string
+    {
+        $root = $this->ormRoot ?? dirname(__DIR__, 3);
+
+        return realpath($root) ?: $root;
+    }
+
     /**
      * @param list<string> $directories
      * @return list<array{file: string, line: int}> sorted by file, then line
@@ -36,8 +44,7 @@ final class OwnerScopeEscapes
     {
         $found = [];
         $seen = [];
-        $root = $this->ormRoot ?? dirname(__DIR__, 3);
-        $orm = realpath($root) ?: $root;
+        $orm = $this->packageRoot();
         $plumbing = [];
         foreach (self::PLUMBING as $file) {
             $plumbing[$orm . '/' . $file] = true;

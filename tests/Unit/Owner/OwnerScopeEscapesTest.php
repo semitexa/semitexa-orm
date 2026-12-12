@@ -99,6 +99,10 @@ final class OwnerScopeEscapesTest extends TestCase
                 @unlink($copy);
             }
             self::assertSame([], (new OwnerScopeEscapes())->find([dirname(__DIR__, 3) . '/src']), 'the ORM\'s own plumbing is not an escape');
+            // And the default root is this package itself, which the copy above was
+            // scanned against: only its named plumbing, never the whole tree, is left out.
+            $root = new \ReflectionMethod(OwnerScopeEscapes::class, 'packageRoot');
+            self::assertSame(realpath(dirname(__DIR__, 3)), $root->invoke(new OwnerScopeEscapes()));
         } finally {
             @unlink($orm . '/src/Repository/DomainRepository.php');
             @unlink($orm . '/src/Export.php');
