@@ -8,6 +8,7 @@ use Semitexa\Core\Attribute\AsCommand;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Console\BaseCommand;
 use Semitexa\Orm\Application\Service\Connection\ConnectionRegistry;
+use Semitexa\Orm\Domain\Model\SchemaDiff;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -80,45 +81,7 @@ class OrmDiffCommand extends BaseCommand
                 }
             }
 
-            foreach ($diff->getAddColumns() as $tableName => $columns) {
-                $io->section("~ ALTER TABLE `{$tableName}`");
-                foreach ($columns as $col) {
-                    $io->text("    <info>+ ADD COLUMN</info> {$col->name} ({$col->type->canonicalName($col->length, $col->precision, $col->scale)})");
-                }
-            }
-
-            foreach ($diff->getAlterColumns() as $tableName => $alterations) {
-                if (!isset($diff->getAddColumns()[$tableName])) {
-                    $io->section("~ ALTER TABLE `{$tableName}`");
-                }
-                foreach ($alterations as $alt) {
-                    $col = $alt['column'];
-                    $changes = implode(', ', $alt['changes']);
-                    $io->text("    <comment>~ MODIFY COLUMN</comment> {$col->name}: {$changes}");
-                }
-            }
-
-            foreach ($diff->getDropColumns() as $tableName => $columns) {
-                if (!isset($diff->getAddColumns()[$tableName]) && !isset($diff->getAlterColumns()[$tableName])) {
-                    $io->section("~ ALTER TABLE `{$tableName}`");
-                }
-                foreach ($columns as $colInfo) {
-                    $io->text("    <fg=red>- DROP COLUMN</> {$colInfo['name']}");
-                }
-            }
-
-            foreach ($diff->getAddIndexes() as $tableName => $indexes) {
-                foreach ($indexes as $entry) {
-                    $cols = implode(', ', $entry['index']->columns);
-                    $io->text("    <info>+ ADD INDEX</info> {$entry['name']} ({$cols})");
-                }
-            }
-
-            foreach ($diff->getDropIndexes() as $tableName => $indexNames) {
-                foreach ($indexNames as $name) {
-                    $io->text("    <fg=red>- DROP INDEX</> {$name}");
-                }
-            }
+            self::renderAlterTables($io, $diff);
 
             foreach ($diff->getAddForeignKeys() as $fk) {
                 $io->text("    <fg=green>+ ADD FK</> `{$fk->constraintName()}` ({$fk->table}.{$fk->column} → {$fk->referencedTable}.{$fk->referencedColumn}) ON DELETE {$fk->onDelete->value}");
@@ -140,6 +103,45 @@ class OrmDiffCommand extends BaseCommand
                 $io->text($e->getTraceAsString());
             }
             return Command::FAILURE;
+        }
+    }
+
+    /**
+     * One `~ ALTER TABLE` section per table, holding every column and index
+     * change of that table. Index changes used to print after the column
+     * sections with no heading of their own, so a DROP INDEX read as part of
+     * whichever table came last, and an operator deciding on
+     * --allow-destructive read the wrong table.
+     */
+    public static function renderAlterTables(SymfonyStyle $io, SchemaDiff $diff): void
+    {
+        $tables = array_unique(array_merge(
+            array_keys($diff->getAddColumns()),
+            array_keys($diff->getAlterColumns()),
+            array_keys($diff->getDropColumns()),
+            array_keys($diff->getAddIndexes()),
+            array_keys($diff->getDropIndexes()),
+        ));
+
+        foreach ($tables as $tableName) {
+            $io->section("~ ALTER TABLE `{$tableName}`");
+            foreach ($diff->getAddColumns()[$tableName] ?? [] as $col) {
+                $io->text("    <info>+ ADD COLUMN</info> {$col->name} ({$col->type->canonicalName($col->length, $col->precision, $col->scale)})");
+            }
+            foreach ($diff->getAlterColumns()[$tableName] ?? [] as $alt) {
+                $changes = implode(', ', $alt['changes']);
+                $io->text("    <comment>~ MODIFY COLUMN</comment> {$alt['column']->name}: {$changes}");
+            }
+            foreach ($diff->getDropColumns()[$tableName] ?? [] as $colInfo) {
+                $io->text("    <fg=red>- DROP COLUMN</> {$colInfo['name']}");
+            }
+            foreach ($diff->getAddIndexes()[$tableName] ?? [] as $entry) {
+                $cols = implode(', ', $entry['index']->columns);
+                $io->text("    <info>+ ADD INDEX</info> {$entry['name']} ({$cols})");
+            }
+            foreach ($diff->getDropIndexes()[$tableName] ?? [] as $name) {
+                $io->text("    <fg=red>- DROP INDEX</> {$name}");
+            }
         }
     }
 }
