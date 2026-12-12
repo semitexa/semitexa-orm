@@ -153,6 +153,15 @@ final class ResourceModelMetadataValidator
             if ($metadata->primaryKeyProperty !== null && $metadata->ownerColumn()?->propertyName === $metadata->primaryKeyProperty) {
                 throw new InvalidTenantPolicyException(sprintf('The owner column of %s cannot be its primary key.', $metadata->className));
             }
+            // One column for both: the owner stamp would overwrite the tenant's.
+            $ownerColumnName = $metadata->ownerColumn()?->columnName;
+            if ($metadata->tenantPolicy !== null && $ownerColumnName !== null && $metadata->tenantColumn()?->columnName === $ownerColumnName) {
+                throw new InvalidTenantPolicyException(sprintf(
+                    'The owner column of %s is also its tenant column "%s": an account and a site need a column each.',
+                    $metadata->className,
+                    $ownerColumnName,
+                ));
+            }
         }
 
         if ($metadata->softDelete !== null) {

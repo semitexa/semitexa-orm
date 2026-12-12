@@ -43,7 +43,11 @@ final class OwnerScopeEscapes
                     continue;
                 }
                 $seen[$path] = true;
-                $source = (string) file_get_contents($file->getPathname());
+                $source = @file_get_contents($file->getPathname());
+                // An audit that cannot read a file must not report it clean.
+                if ($source === false) {
+                    throw new \RuntimeException(sprintf('orm:owner-escapes cannot read %s.', $file->getPathname()));
+                }
                 if (stripos($source, 'acrossOwners') === false && stripos($source, 'OwnerScope') === false) {
                     continue;
                 }
@@ -65,6 +69,23 @@ final class OwnerScopeEscapes
             $tokens,
             static fn (mixed $t): bool => !is_array($t) || !in_array($t[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true),
         ));
+        // `use Semitexa\Orm\Query\OwnerScope as Scope;`: the short names that mean OwnerScope.
+        $aliases = ['ownerscope' => true];
+        foreach ($significant as $i => $token) {
+            if (!is_array($token) || $token[0] !== T_USE) {
+                continue;
+            }
+            $name = $significant[$i + 1] ?? null;
+            if (!is_array($name) || !in_array($name[0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_STRING], true)
+                || strcasecmp(substr(strrchr('\\' . $name[1], '\\') ?: '', 1), 'OwnerScope') !== 0) {
+                continue;
+            }
+            $as = $significant[$i + 2] ?? null;
+            $alias = $significant[$i + 3] ?? null;
+            if (is_array($as) && $as[0] === T_AS && is_array($alias) && $alias[0] === T_STRING) {
+                $aliases[strtolower($alias[1])] = true;
+            }
+        }
         $lines = [];
         foreach ($significant as $i => $token) {
             if (!is_array($token) || $token[0] !== T_STRING || ($significant[$i + 1] ?? null) !== '(') {
@@ -82,7 +103,7 @@ final class OwnerScopeEscapes
                 && $before[0] === T_DOUBLE_COLON
                 && is_array($class)
                 && in_array($class[0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)
-                && strcasecmp(substr(strrchr('\\' . $class[1], '\\') ?: '', 1), 'OwnerScope') === 0;
+                && isset($aliases[strtolower(substr(strrchr('\\' . $class[1], '\\') ?: '', 1))]);
             if ($method || $scope) {
                 $lines[] = $token[2];
             }

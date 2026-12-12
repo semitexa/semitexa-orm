@@ -35,8 +35,16 @@ class OwnerScopedRepositoryTest extends TestCase
     protected OrmManager $orm;
     private DomainRepository $notes;
 
+    /** @var array{mixed, mixed, mixed} the process-wide registrations AmbientOwner::bind() makes once */
+    private array $registrations;
+
     protected function setUp(): void
     {
+        $this->registrations = [
+            (new \ReflectionProperty(AmbientOwner::class, 'registered'))->getValue(),
+            (new \ReflectionProperty(CarriedContext::class, 'keys'))->getValue(),
+            (new \ReflectionProperty(PerRequestStateRegistry::class, 'resetters'))->getValue(),
+        ];
         $this->orm = $this->ormWithNotesTable();
         $registry = new MapperRegistry();
         $registry->build(mapperClasses: [OwnedNoteMapper::class], domainModelClasses: [OwnedNote::class]);
@@ -51,6 +59,15 @@ class OwnerScopedRepositoryTest extends TestCase
         $this->notes->forOwner('alice')->insert(new OwnedNote('a1', 'x', 'x', 'alice one'));
         $this->notes->forOwner('alice')->insert(new OwnedNote('a2', 'x', 'x', 'alice two'));
         $this->notes->forOwner('bob')->insert(new OwnedNote('b1', 'x', 'x', 'bob one'));
+    }
+
+    protected function tearDown(): void
+    {
+        AmbientOwner::clear();
+        [$registered, $keys, $resetters] = $this->registrations;
+        (new \ReflectionProperty(AmbientOwner::class, 'registered'))->setValue(null, $registered);
+        (new \ReflectionProperty(CarriedContext::class, 'keys'))->setValue(null, $keys);
+        (new \ReflectionProperty(PerRequestStateRegistry::class, 'resetters'))->setValue(null, $resetters);
     }
 
     protected function ormWithNotesTable(): OrmManager
@@ -68,6 +85,7 @@ class OwnerScopedRepositoryTest extends TestCase
     {
         self::assertSame(['a1', 'a2'], $this->as('alice', fn (): array => $this->ids($this->notes->findBy([]))));
         self::assertSame(['b1'], $this->as('bob', fn (): array => $this->ids($this->notes->findBy([]))));
+        self::assertNotNull($this->as('alice', fn (): ?object => $this->notes->findById('a1')), 'the owner reads its own row by its id');
         self::assertNull($this->as('bob', fn (): ?object => $this->notes->findById('a1')), 'another account\'s row reads as missing');
         self::assertNull($this->as('bob', fn (): ?object => $this->notes->findById('never')), 'the same answer as an id that never existed');
         self::assertSame(2, $this->as('alice', fn (): int => $this->notes->count()));

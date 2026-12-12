@@ -32,7 +32,8 @@ class OrmOwnerEscapesCommand extends BaseCommand
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $root = ProjectRoot::get();
-        $directories = [$root . '/src'];
+        // The project's own code (application, scripts, config, tests) and its Semitexa packages.
+        $directories = [$root . '/src', $root . '/bin', $root . '/config', $root . '/scripts', $root . '/tests'];
         foreach ([...(glob($root . '/packages/*/src') ?: []), ...(glob($root . '/vendor/semitexa/*/src') ?: [])] as $directory) {
             $directories[] = $directory;
         }

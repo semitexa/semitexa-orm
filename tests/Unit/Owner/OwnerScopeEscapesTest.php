@@ -20,7 +20,7 @@ final class OwnerScopeEscapesTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (['/nested/Job.php', '/Store.php', '/Notes.txt'] as $file) {
+        foreach (['/nested/Job.php', '/Store.php', '/Notes.txt', '/Aliased.php', '/Broken.php'] as $file) {
             @unlink($this->dir . $file);
         }
         @rmdir($this->dir . '/nested');
@@ -48,14 +48,27 @@ final class OwnerScopeEscapesTest extends TestCase
             PHP);
         file_put_contents($this->dir . '/nested/Job.php', "<?php\n\$q = \$r?->acrossOwners(\$t);\n\$q->withOwnerScope(\\Semitexa\\Orm\\Query\\OwnerScope::across(\$t));\n\$s = OwnerScope::of('x');\n");
         file_put_contents($this->dir . '/Notes.txt', "->acrossOwners(\$t)\n");
+        file_put_contents($this->dir . '/Aliased.php', "<?php\nuse Semitexa\\Orm\\Query\\OwnerScope as Scope;\n\$q->withOwnerScope(Scope::across(\$t));\n\$q->withOwnerScope(Scope::of('x'));\n");
 
         $found = (new OwnerScopeEscapes())->find([$this->dir, $this->dir . '/nested', $this->dir . '/missing']);
 
         $real = realpath($this->dir);
         self::assertSame([
+            ['file' => $real . '/Aliased.php', 'line' => 3],
             ['file' => $real . '/Store.php', 'line' => 11],
             ['file' => $real . '/nested/Job.php', 'line' => 2],
             ['file' => $real . '/nested/Job.php', 'line' => 3],
         ], $found);
+    }
+
+    #[Test]
+    public function a_file_it_cannot_read_fails_the_audit(): void
+    {
+        symlink($this->dir . '/missing.php', $this->dir . '/Broken.php');
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Broken.php');
+
+        (new OwnerScopeEscapes())->find([$this->dir]);
     }
 }

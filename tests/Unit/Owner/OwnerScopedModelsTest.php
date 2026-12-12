@@ -19,6 +19,7 @@ use Semitexa\Orm\Metadata\ResourceModelMetadataExtractor;
 use Semitexa\Orm\Metadata\ResourceModelMetadataValidator;
 use Semitexa\Orm\Tests\Fixture\Owner\BinaryOwnedNoteResource;
 use Semitexa\Orm\Tests\Fixture\Owner\OwnedNoteResource;
+use Semitexa\Orm\Tests\Fixture\Owner\SharedTenantOwnerColumnResource;
 use Semitexa\Orm\Tests\Fixture\Owner\UndeclaredOwnerColumnResource;
 use Semitexa\Orm\Tests\Fixture\Upsert\UpsertSettingResource;
 
@@ -90,6 +91,17 @@ final class OwnerScopedModelsTest extends TestCase
         } finally {
             $orm->shutdown();
         }
+    }
+
+    #[Test]
+    public function one_column_for_tenant_and_owner_is_refused(): void
+    {
+        $metadata = (new ResourceModelMetadataExtractor())->extract(SharedTenantOwnerColumnResource::class);
+
+        $this->expectException(InvalidTenantPolicyException::class);
+        $this->expectExceptionMessage('is also its tenant column "tenant_id"');
+
+        (new ResourceModelMetadataValidator())->validate($metadata);
     }
 
     #[Test]
