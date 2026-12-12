@@ -19,6 +19,7 @@ use Semitexa\Orm\Domain\Enum\RelationWritePolicy;
 use Semitexa\Orm\Exception\InvalidRelationDeclarationException;
 use Semitexa\Orm\Attribute\SoftDelete;
 use Semitexa\Orm\Attribute\Version;
+use Semitexa\Orm\Attribute\OwnerScoped;
 use Semitexa\Orm\Attribute\TenantScoped;
 
 final class ResourceModelMetadataExtractor
@@ -104,6 +105,7 @@ final class ResourceModelMetadataExtractor
             columnsByProperty: $columnsByProperty,
             relationsByProperty: $relationsByProperty,
             tenantPolicy: $this->extractTenantPolicy($ref),
+            ownerPolicy: $this->extractOwnerPolicy($ref),
             softDelete: $this->extractSoftDelete($ref, $columnsByProperty),
             primaryKeyProperty: $primaryKeyProperty,
             connectionName: $connectionName,
@@ -315,6 +317,19 @@ final class ResourceModelMetadataExtractor
             propertyName: $column->propertyName,
             columnName: $column->columnName,
         );
+    }
+
+    /**
+     * @param \ReflectionClass<object> $ref
+     */
+    private function extractOwnerPolicy(\ReflectionClass $ref): ?OwnerPolicyMetadata
+    {
+        $attrs = $ref->getAttributes(OwnerScoped::class);
+        if ($attrs === []) {
+            return null;
+        }
+
+        return new OwnerPolicyMetadata($attrs[0]->newInstance()->column);
     }
 
     /**

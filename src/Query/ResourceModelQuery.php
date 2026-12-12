@@ -17,7 +17,6 @@ use Semitexa\Orm\Metadata\RelationRef;
 use Semitexa\Orm\Metadata\ResourceModelMetadata;
 use Semitexa\Orm\Metadata\ResourceModelMetadataRegistry;
 use Semitexa\Orm\Repository\PaginatedResult;
-use Semitexa\Orm\Domain\Model\ColumnDefinition;
 
 /**
  * Typed, composable query builder for a ResourceModel.
@@ -58,6 +57,9 @@ final class ResourceModelQuery
     private ?int $limitValue = null;
     private ?int $offsetValue = null;
     private mixed $tenantValue = null;
+
+    /** Whose rows, for an #[OwnerScoped] model: the signed-in account unless named. */
+    private OwnerScope $ownerScope;
     private bool $includeSoftDeleted = false;
     private bool $onlySoftDeleted = false;
     private ?SystemScopeToken $systemScopeToken = null;
@@ -441,6 +443,21 @@ final class ResourceModelQuery
     {
         $this->includeSoftDeleted = false;
         $this->onlySoftDeleted = true;
+
+        return $this;
+    }
+
+    /**
+     * Whose rows an #[OwnerScoped] model reads: OwnerScope::of($accountId)
+     * for a job or a command acting for one account, OwnerScope::across($token)
+     * for operator code (`orm:owner-escapes` lists every such call). Without
+     * it, the signed-in account. Other models ignore it.
+     *
+     * @api
+     */
+    public function withOwnerScope(OwnerScope $scope): self
+    {
+        $this->ownerScope = $scope;
 
         return $this;
     }
@@ -1127,7 +1144,7 @@ final class ResourceModelQuery
 
     private function tenantScope(): TenantReadScope
     {
-        return TenantReadScope::from($this->tenantValue, $this->systemScopeToken);
+        return TenantReadScope::from($this->tenantValue, $this->systemScopeToken, $this->ownerScope ??= OwnerScope::ambient());
     }
 
     private function assertColumnBelongsToCurrentResourceModel(ColumnRef $column): void
@@ -1158,29 +1175,12 @@ final class ResourceModelQuery
         $columnMetadata = $metadata->column($column->propertyName);
         $typeCaster = $this->typeCaster ?? new TypeCaster();
 
-        $cast = $typeCaster->castToDb($value instanceof \BackedEnum ? $value->value : $value, $this->toColumnDefinition($columnMetadata));
+        $cast = $typeCaster->castToDb($value instanceof \BackedEnum ? $value->value : $value, $columnMetadata->toDefinition());
 
         // A JSON column encodes an array; any other was bound as "Array", and a != delete took every row.
         return is_array($cast) ? throw new \InvalidArgumentException(sprintf(
             'where() on %s takes one value, not an array: use whereIn() or whereNotIn() for a list.',
             $column->propertyName,
         )) : $cast;
-    }
-
-    private function toColumnDefinition(ColumnMetadata $column): ColumnDefinition
-    {
-        return new ColumnDefinition(
-            name: $column->columnName,
-            type: $column->type,
-            phpType: $column->phpType,
-            nullable: $column->nullable,
-            length: $column->length,
-            precision: $column->precision,
-            scale: $column->scale,
-            default: $column->default,
-            isPrimaryKey: $column->isPrimaryKey,
-            pkStrategy: $column->primaryKeyStrategy ?? 'auto',
-            propertyName: $column->propertyName,
-        );
     }
 }

@@ -22,6 +22,7 @@ use Semitexa\Orm\Application\Service\Transaction\TransactionManager;
 use Semitexa\Orm\Query\Direction;
 use Semitexa\Orm\Query\Operator;
 use Semitexa\Orm\Query\SystemScopeToken;
+use Semitexa\Orm\Query\OwnerScope;
 use Semitexa\Orm\Query\ResourceModelQuery;
 
 /**
@@ -42,6 +43,9 @@ final class DomainRepository
 
     private mixed $tenantValue = null;
     private ?SystemScopeToken $systemScopeToken = null;
+    /** For an #[OwnerScoped] model: a named account, or every owner; neither = the signed-in account. */
+    private ?string $ownerId = null;
+    private ?SystemScopeToken $acrossOwners = null;
 
     /**
      * @param class-string $resourceModelClass
@@ -97,6 +101,37 @@ final class DomainRepository
         return $clone;
     }
 
+    /**
+     * The rows of this account, for an #[OwnerScoped] model; a job or a
+     * command names the account it acts for. Other models ignore it.
+     *
+     * @api
+     */
+    public function forOwner(string $ownerId): self
+    {
+        OwnerScope::of($ownerId);
+        $clone = clone $this;
+        $clone->ownerId = $ownerId;
+        $clone->acrossOwners = null;
+
+        return $clone;
+    }
+
+    /**
+     * Every owner's rows: operator code, erasure, export. `orm:owner-escapes`
+     * lists every call.
+     *
+     * @api
+     */
+    public function acrossOwners(SystemScopeToken $token): self
+    {
+        $clone = clone $this;
+        $clone->acrossOwners = $token;
+        $clone->ownerId = null;
+
+        return $clone;
+    }
+
     /** @api */
     public function query(): ResourceModelQuery
     {
@@ -114,6 +149,7 @@ final class DomainRepository
         } elseif ($this->tenantValue !== null) {
             $query->forTenant($this->tenantValue);
         }
+        $query->withOwnerScope($this->ownerScope());
 
         return $query;
     }
@@ -306,6 +342,7 @@ final class DomainRepository
             $this->mapperRegistry,
             $this->tenantValue,
             $this->systemScopeToken,
+            $this->ownerScope(),
         );
     }
 
@@ -356,6 +393,7 @@ final class DomainRepository
             $this->mapperRegistry,
             $this->tenantValue,
             $this->systemScopeToken,
+            $this->ownerScope(),
         );
     }
 
@@ -373,6 +411,7 @@ final class DomainRepository
             $this->mapperRegistry,
             $this->tenantValue,
             $this->systemScopeToken,
+            $this->ownerScope(),
         );
     }
 
@@ -441,6 +480,15 @@ final class DomainRepository
         }
 
         return $query;
+    }
+
+    private function ownerScope(): OwnerScope
+    {
+        return match (true) {
+            $this->acrossOwners !== null => OwnerScope::across($this->acrossOwners),
+            $this->ownerId !== null => OwnerScope::of($this->ownerId),
+            default => OwnerScope::ambient(),
+        };
     }
 
     private function metadata(): ResourceModelMetadata
