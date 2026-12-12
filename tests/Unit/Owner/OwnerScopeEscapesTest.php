@@ -87,6 +87,17 @@ final class OwnerScopeEscapesTest extends TestCase
                 [['file' => realpath($orm) . '/src/Export.php', 'line' => 2]],
                 (new OwnerScopeEscapes($orm))->find([$orm . '/src']),
             );
+            // The default root is the real package: its plumbing holds a real call, and
+            // that call is left out while a copy of the same file elsewhere is listed.
+            $real = dirname(__DIR__, 3) . '/src/Repository/DomainRepository.php';
+            $copy = $this->dir . '/DomainRepository.php';
+            copy($real, $copy);
+            try {
+                $listed = (new OwnerScopeEscapes())->find([$this->dir]);
+                self::assertNotSame([], array_filter($listed, static fn (array $e): bool => $e['file'] === realpath($copy)), 'the plumbing file holds a call');
+            } finally {
+                @unlink($copy);
+            }
             self::assertSame([], (new OwnerScopeEscapes())->find([dirname(__DIR__, 3) . '/src']), 'the ORM\'s own plumbing is not an escape');
         } finally {
             @unlink($orm . '/src/Repository/DomainRepository.php');
