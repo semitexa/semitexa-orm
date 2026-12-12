@@ -61,6 +61,9 @@ use Semitexa\Orm\Metadata\ResourceModelMetadataRegistry;
 #[SatisfiesServiceContract(of: CollectionQueryCompilerInterface::class)]
 final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
 {
+    /** The primary key as a sort term when its own name is mapped elsewhere; NUL keeps it out of any request. */
+    private const PRIMARY_KEY_TERM = "\0primary-key";
+
     public function supports(object $source): bool
     {
         return $source instanceof ResourceModelQuery;
@@ -177,7 +180,8 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
         $total = $knownTotal ?? (clone $filtered)->count();
 
         $windowed = clone $filtered;
-        foreach ($this->effectiveSortTerms($criteria->sort, $this->tieField($filtered, $fieldMap)) as $term) {
+        [$tieField, $fieldMap] = $this->tieTerm($filtered, $fieldMap);
+        foreach ($this->effectiveSortTerms($criteria->sort, $tieField) as $term) {
             $windowed->orderBy(
                 $this->columnFor($modelClass, $term->field, $fieldMap),
                 $term->direction === SortDirection::Desc ? Direction::Desc : Direction::Asc,
@@ -206,7 +210,8 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
         array $fieldMap,
     ): CompiledCollection {
         $windowed = clone $filtered;
-        foreach ($this->effectiveSortTerms($criteria->sort, $this->tieField($filtered, $fieldMap)) as $term) {
+        [$tieField, $fieldMap] = $this->tieTerm($filtered, $fieldMap);
+        foreach ($this->effectiveSortTerms($criteria->sort, $tieField) as $term) {
             $windowed->orderBy(
                 $this->columnFor($modelClass, $term->field, $fieldMap),
                 $term->direction === SortDirection::Desc ? Direction::Desc : Direction::Asc,
@@ -241,7 +246,7 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
         ?int $knownTotal = null,
     ): CompiledCollection {
         $perPage = $criteria->page->perPage;
-        $tieField = $this->tieField($filtered, $fieldMap);
+        [$tieField, $fieldMap] = $this->tieTerm($filtered, $fieldMap);
         $effectiveTerms = $this->effectiveSortTerms($criteria->sort, $tieField);
 
         // Post-filter total, counted BEFORE the keyset predicate narrows
@@ -391,18 +396,31 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
     }
 
     /**
-     * The criteria field of the model's primary key: the field the field map
-     * maps onto it, else the property itself. A model with no primary key keeps
-     * `id`, as before.
+     * The criteria field of the model's primary key, with the field map that
+     * resolves it: the field the map maps onto the key, else the property
+     * itself. A model with no primary key keeps `id`, as before.
+     *
+     * When no field maps onto the key and the map uses the key's own name for
+     * another property (`code` => `label` on a model keyed by `code`), the
+     * property name would resolve to that other column, and a tie on it is no
+     * tie-breaker: a reserved term that no request can name stands for the
+     * key instead, added to the returned map.
      *
      * @param array<string, string> $fieldMap
+     * @return array{string, array<string, string>}
      */
-    private function tieField(ResourceModelQuery $source, array $fieldMap): string
+    private function tieTerm(ResourceModelQuery $source, array $fieldMap): array
     {
         $primaryKey = ResourceModelMetadataRegistry::default()->for($source->resourceModelClass())->primaryKeyProperty ?? 'id';
         $field = array_search($primaryKey, $fieldMap, true);
+        if (is_string($field)) {
+            return [$field, $fieldMap];
+        }
+        if (!isset($fieldMap[$primaryKey])) {
+            return [$primaryKey, $fieldMap];
+        }
 
-        return is_string($field) ? $field : $primaryKey;
+        return [self::PRIMARY_KEY_TERM, $fieldMap + [self::PRIMARY_KEY_TERM => $primaryKey]];
     }
 
     /**

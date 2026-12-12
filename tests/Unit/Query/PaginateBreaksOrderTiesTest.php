@@ -141,6 +141,41 @@ final class PaginateBreaksOrderTiesTest extends TestCase
         self::assertSame(['A'], array_values($adapter->executed[1]['params']));
     }
 
+    #[Test]
+    public function the_key_breaks_ties_when_its_own_name_is_mapped_onto_another_column(): void
+    {
+        // `id` as a criteria field means `label`; no field maps onto the key.
+        // The tie-breaker resolved `id` through the map to `label`, so two rows
+        // with one label had no tie-breaker and the cursor skipped the second.
+        $rows = [['id' => 'A', 'label' => 'x', 'body' => 'a', 'created_at' => '2026-06-01 10:00:00'], ['id' => 'B', 'label' => 'x', 'body' => 'b', 'created_at' => '2026-06-01 10:00:00']];
+        $policy = new CollectionPaginationPolicy(mode: 'cursor', defaultPerPage: 1, maxPerPage: 25);
+        $criteria = fn (?string $cursor): CollectionCriteria => new CollectionCriteria(
+            page: CollectionPageRequest::fromQueryParams(null, '1', $policy->defaultPerPage, $policy->maxPerPage),
+            sort: CollectionSortRequest::fromQueryParam('id', ['id']),
+            filter: CollectionFilterRequest::fromQueryParam(null, []),
+            q: null,
+            searchFields: [],
+            cursor: $cursor,
+            policy: $policy,
+            pageWasRequested: false,
+        );
+
+        $firstAdapter = new CollectionFakeAdapter(total: 2, rows: $rows);
+        $first = (new CollectionQueryCompiler())->compile($criteria(null), $this->query($firstAdapter, CollectionPingResourceModel::class), ['id' => 'label']);
+        self::assertSame('SELECT * FROM `collection_pings` ORDER BY `label` ASC, `id` ASC LIMIT 2', $firstAdapter->executed[1]['sql']);
+        $next = $first->cursorPage?->nextCursor;
+        self::assertIsString($next);
+
+        $adapter = new CollectionFakeAdapter(total: 2, rows: [$rows[1]]);
+        (new CollectionQueryCompiler())->compile($criteria($next), $this->query($adapter, CollectionPingResourceModel::class), ['id' => 'label']);
+
+        self::assertSame(
+            'SELECT * FROM `collection_pings` WHERE (`label` > :raw0 OR (`label` = :raw1 AND `id` > :raw2)) ORDER BY `label` ASC, `id` ASC LIMIT 2',
+            $adapter->executed[1]['sql'],
+        );
+        self::assertSame(['x', 'x', 'A'], array_values($adapter->executed[1]['params']));
+    }
+
     /** @param class-string $model */
     private function query(CollectionFakeAdapter $adapter, string $model): ResourceModelQuery
     {
