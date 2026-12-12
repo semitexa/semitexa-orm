@@ -48,6 +48,25 @@ final class ResourceModelMetadataValidatorTest extends TestCase
     }
 
     #[Test]
+    public function rejects_a_many_to_many_naming_one_key_for_both_sides(): void
+    {
+        $metadata = $this->extractor->extract(\Semitexa\Orm\Tests\Fixture\Metadata\InvalidSameKeyFriendResourceModel::class);
+
+        $this->expectException(InvalidRelationDeclarationException::class);
+        $this->expectExceptionMessage("ManyToMany relation Semitexa\\Orm\\Tests\\Fixture\\Metadata\\InvalidSameKeyFriendResourceModel::\$friends names 'user_id' as both its foreignKey and its relatedKey");
+
+        $this->validator->validate($metadata);
+    }
+
+    #[Test]
+    public function accepts_a_many_to_many_with_two_key_names(): void
+    {
+        $this->validator->validate($this->extractor->extract(\Semitexa\Orm\Tests\Fixture\Metadata\ValidTaggedProductResourceModel::class));
+
+        $this->addToAssertionCount(1);
+    }
+
+    #[Test]
     public function accepts_tenant_policy_declared_with_sql_column_name(): void
     {
         $metadata = $this->extractor->extract(DirectTenantColumnResourceModel::class);

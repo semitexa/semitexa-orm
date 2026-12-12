@@ -471,8 +471,9 @@ class SchemaCollector
             }
         }
 
+        $declared = new PivotKeyLedger();
         foreach ($tables as $tableName => $table) {
-            foreach ($table->getRelations() as $relation) {
+            foreach ($table->getRelations() as $property => $relation) {
                 if ($relation->type !== 'many_to_many') {
                     continue;
                 }
@@ -483,8 +484,8 @@ class SchemaCollector
                 if ($pivotTable === null || $relatedKey === null || $targetClass === '') {
                     continue;
                 }
-                if (isset($tables[$pivotTable])) {
-                    continue; // already added (e.g. same pivot from another side)
+                if (!$declared->first($pivotTable, $foreignKey, $relatedKey, "Table '{$tableName}' relation \${$property}", $this->errors) || isset($tables[$pivotTable])) {
+                    continue; // declared before (its other side, or an error now), or a model maps the pivot itself
                 }
                 $this->assertValidIdentifier($pivotTable, "pivot table '{$pivotTable}'");
                 $targetTable = $classToTable[$targetClass] ?? null;

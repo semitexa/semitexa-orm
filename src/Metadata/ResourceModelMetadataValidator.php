@@ -98,6 +98,21 @@ final class ResourceModelMetadataValidator
                 ));
             }
 
+            // One name for both sides makes a pivot with one key column: a sync then saves only one side.
+            if (
+                $relation->kind === RelationKind::ManyToMany
+                && $relation->relatedKey !== null
+                && strcasecmp($relation->foreignKey, $relation->relatedKey) === 0
+            ) {
+                throw new InvalidRelationDeclarationException(sprintf(
+                    "ManyToMany relation %s::$%s names '%s' as both its foreignKey and its relatedKey, so its pivot table has one key column and saves only one side. "
+                    . "Give the two sides their own names (for a relation to its own class, e.g. 'user_id' and 'friend_id').",
+                    $metadata->className,
+                    $relation->propertyName,
+                    $relation->foreignKey,
+                ));
+            }
+
             if ($relation->kind === RelationKind::ManyToMany && $relation->writePolicy !== \Semitexa\Orm\Domain\Enum\RelationWritePolicy::SyncPivotOnly) {
                 throw new InvalidRelationDeclarationException(sprintf(
                     'ManyToMany relation %s::$%s must use %s.',
