@@ -73,6 +73,46 @@ final class OwnerScopeEscapesTest extends TestCase
     }
 
     #[Test]
+    public function only_the_named_plumbing_of_the_orm_is_left_out(): void
+    {
+        // Review of dev#378: the whole ORM package was skipped, so a new call
+        // anywhere in it was never listed.
+        $orm = $this->dir . '/orm';
+        mkdir($orm . '/src/Repository', 0o777, true);
+        $call = "<?php\n\$repository->acrossOwners(\$token);\n";
+        file_put_contents($orm . '/src/Repository/DomainRepository.php', $call);
+        file_put_contents($orm . '/src/Export.php', $call);
+        try {
+            self::assertSame(
+                [['file' => realpath($orm) . '/src/Export.php', 'line' => 2]],
+                (new OwnerScopeEscapes($orm))->find([$orm . '/src']),
+            );
+            // The default root is the real package: its plumbing holds a real call, and
+            // that call is left out while a copy of the same file elsewhere is listed.
+            $real = dirname(__DIR__, 3) . '/src/Repository/DomainRepository.php';
+            $copy = $this->dir . '/DomainRepository.php';
+            copy($real, $copy);
+            try {
+                $listed = (new OwnerScopeEscapes())->find([$this->dir]);
+                self::assertNotSame([], array_filter($listed, static fn (array $e): bool => $e['file'] === realpath($copy)), 'the plumbing file holds a call');
+            } finally {
+                @unlink($copy);
+            }
+            self::assertSame([], (new OwnerScopeEscapes())->find([dirname(__DIR__, 3) . '/src']), 'the ORM\'s own plumbing is not an escape');
+            // And the default root is this package itself, which the copy above was
+            // scanned against: only its named plumbing, never the whole tree, is left out.
+            $root = new \ReflectionMethod(OwnerScopeEscapes::class, 'packageRoot');
+            self::assertSame(realpath(dirname(__DIR__, 3)), $root->invoke(new OwnerScopeEscapes()));
+        } finally {
+            @unlink($orm . '/src/Repository/DomainRepository.php');
+            @unlink($orm . '/src/Export.php');
+            @rmdir($orm . '/src/Repository');
+            @rmdir($orm . '/src');
+            @rmdir($orm);
+        }
+    }
+
+    #[Test]
     public function a_file_it_cannot_read_fails_the_audit(): void
     {
         symlink($this->dir . '/missing.php', $this->dir . '/Broken.php');

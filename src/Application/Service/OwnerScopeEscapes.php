@@ -17,6 +17,26 @@ use Semitexa\Orm\Query\OwnerScope;
 final class OwnerScopeEscapes
 {
     /**
+     * The ORM's own files that pass a repository's scope on to its query:
+     * plumbing, not an escape. Named one by one, never the whole package, so a
+     * new call anywhere else in the ORM is still listed.
+     */
+    private const PLUMBING = ['src/Repository/DomainRepository.php'];
+
+    /** @param string|null $ormRoot the semitexa/orm package root; tests point it at a copy */
+    public function __construct(private readonly ?string $ormRoot = null)
+    {
+    }
+
+    /** The semitexa/orm package root the plumbing paths are read against. */
+    private function packageRoot(): string
+    {
+        $root = $this->ormRoot ?? dirname(__DIR__, 3);
+
+        return realpath($root) ?: $root;
+    }
+
+    /**
      * @param list<string> $directories
      * @return list<array{file: string, line: int}> sorted by file, then line
      */
@@ -24,12 +44,15 @@ final class OwnerScopeEscapes
     {
         $found = [];
         $seen = [];
-        // The ORM itself passes a repository's scope on to its query: plumbing, not an escape.
-        $orm = realpath(dirname(__DIR__, 3)) ?: dirname(__DIR__, 3);
+        $orm = $this->packageRoot();
+        $plumbing = [];
+        foreach (self::PLUMBING as $file) {
+            $plumbing[$orm . '/' . $file] = true;
+        }
         foreach ($directories as $directory) {
             $real = realpath($directory);
             // vendor/semitexa/* is often a link to packages/*: one tree, read once.
-            if ($real === false || isset($seen[$real]) || str_starts_with($real . '/', $orm . '/')) {
+            if ($real === false || isset($seen[$real])) {
                 continue;
             }
             $seen[$real] = true;
@@ -41,7 +64,7 @@ final class OwnerScopeEscapes
                 }
                 // A tree inside another one given (or linked into it) is read once.
                 $path = $file->getRealPath() ?: $file->getPathname();
-                if (isset($seen[$path])) {
+                if (isset($seen[$path]) || isset($plumbing[$path])) {
                     continue;
                 }
                 $seen[$path] = true;
