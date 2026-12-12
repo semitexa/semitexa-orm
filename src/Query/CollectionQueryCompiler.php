@@ -23,6 +23,7 @@ use Semitexa\Core\Resource\Sort\SortDirection;
 use Semitexa\Core\Resource\Sort\SortTerm;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Metadata\ColumnRef;
+use Semitexa\Orm\Metadata\ResourceModelMetadataRegistry;
 
 /**
  * One Way Phase 2: the ORM implementation of the criteria push-down
@@ -60,6 +61,9 @@ use Semitexa\Orm\Metadata\ColumnRef;
 #[SatisfiesServiceContract(of: CollectionQueryCompilerInterface::class)]
 final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
 {
+    /** The primary key as a sort term when its own name is mapped elsewhere; NUL keeps it out of any request. */
+    private const PRIMARY_KEY_TERM = "\0primary-key";
+
     public function supports(object $source): bool
     {
         return $source instanceof ResourceModelQuery;
@@ -176,7 +180,8 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
         $total = $knownTotal ?? (clone $filtered)->count();
 
         $windowed = clone $filtered;
-        foreach ($this->effectiveSortTerms($criteria->sort) as $term) {
+        [$tieField, $fieldMap] = $this->tieTerm($filtered, $fieldMap);
+        foreach ($this->effectiveSortTerms($criteria->sort, $tieField) as $term) {
             $windowed->orderBy(
                 $this->columnFor($modelClass, $term->field, $fieldMap),
                 $term->direction === SortDirection::Desc ? Direction::Desc : Direction::Asc,
@@ -205,7 +210,8 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
         array $fieldMap,
     ): CompiledCollection {
         $windowed = clone $filtered;
-        foreach ($this->effectiveSortTerms($criteria->sort) as $term) {
+        [$tieField, $fieldMap] = $this->tieTerm($filtered, $fieldMap);
+        foreach ($this->effectiveSortTerms($criteria->sort, $tieField) as $term) {
             $windowed->orderBy(
                 $this->columnFor($modelClass, $term->field, $fieldMap),
                 $term->direction === SortDirection::Desc ? Direction::Desc : Direction::Asc,
@@ -240,7 +246,8 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
         ?int $knownTotal = null,
     ): CompiledCollection {
         $perPage = $criteria->page->perPage;
-        $effectiveTerms = $this->effectiveSortTerms($criteria->sort);
+        [$tieField, $fieldMap] = $this->tieTerm($filtered, $fieldMap);
+        $effectiveTerms = $this->effectiveSortTerms($criteria->sort, $tieField);
 
         // Post-filter total, counted BEFORE the keyset predicate narrows
         // the window (the cursor envelope documents "post-filter total").
@@ -256,7 +263,7 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
                 $criteria->sort->toQueryString(),
                 $criteria->filter->toQueryString(),
             );
-            $this->applyKeysetPredicate($windowed, $modelClass, $fieldMap, $effectiveTerms, $cursor);
+            $this->applyKeysetPredicate($windowed, $modelClass, $fieldMap, $effectiveTerms, $cursor, count($effectiveTerms) > count($criteria->sort->terms));
         }
 
         foreach ($effectiveTerms as $term) {
@@ -281,7 +288,7 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
                 sortSignature:   $criteria->sort->toQueryString(),
                 filterSignature: $criteria->filter->toQueryString(),
                 lastSortKey:     $this->sortKeyValuesFor($last, $criteria->sort, $fieldMap),
-                lastId:          $this->stringifyValue($this->propertyValue($last, $fieldMap['id'] ?? 'id')),
+                lastId:          $this->stringifyValue($this->propertyValue($last, $fieldMap[$tieField] ?? $tieField)),
             ));
         }
 
@@ -321,8 +328,12 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
         array $fieldMap,
         array $effectiveTerms,
         CollectionCursor $cursor,
+        bool $tieAppended,
     ): void {
-        $cursorValues = [...$cursor->lastSortKey, $cursor->lastId];
+        // The cursor always carries lastId; it is a term only when the
+        // tie-breaker was appended. A sort that already pins the key (`sort=key`
+        // with `key` mapped onto it) has one term per sort key (orm#146).
+        $cursorValues = $tieAppended ? [...$cursor->lastSortKey, $cursor->lastId] : $cursor->lastSortKey;
 
         // One value per effective term, or the branches below pad with '' and
         // build a window nobody asked for — a silently wrong page rather than
@@ -332,7 +343,7 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
             throw new InvalidCursorException(sprintf(
                 'the cursor carries %d sort key value(s) but this request sorts on %d term(s)',
                 count($cursor->lastSortKey),
-                count($effectiveTerms) - 1,
+                count($effectiveTerms) - ($tieAppended ? 1 : 0),
             ));
         }
 
@@ -363,25 +374,53 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
     // ------------------------------------------------------------------
 
     /**
-     * User sort terms plus a deterministic `id ASC` tie-breaker when the
-     * user sort does not already pin `id` — SQL result order is undefined
-     * without it, and both offset pages and keyset cursors need a unique
-     * total order. The tie-breaker never appears in the cursor's sort
+     * User sort terms plus a deterministic `<primary key> ASC` tie-breaker
+     * when the user sort does not already pin it: SQL result order is
+     * undefined without it, and both offset pages and keyset cursors need a
+     * unique total order. The tie-breaker never appears in the cursor's sort
      * signature (same rule as the in-memory customers pipeline).
      *
      * @return list<SortTerm>
      */
-    private function effectiveSortTerms(CollectionSortRequest $sort): array
+    private function effectiveSortTerms(CollectionSortRequest $sort, string $tieField): array
     {
         $terms = $sort->terms;
         foreach ($terms as $term) {
-            if ($term->field === 'id') {
+            if ($term->field === $tieField) {
                 return $terms;
             }
         }
-        $terms[] = new SortTerm('id', SortDirection::Asc);
+        $terms[] = new SortTerm($tieField, SortDirection::Asc);
 
         return $terms;
+    }
+
+    /**
+     * The criteria field of the model's primary key, with the field map that
+     * resolves it: the field the map maps onto the key, else the property
+     * itself. A model with no primary key keeps `id`, as before.
+     *
+     * When no field maps onto the key and the map uses the key's own name for
+     * another property (`code` => `label` on a model keyed by `code`), the
+     * property name would resolve to that other column, and a tie on it is no
+     * tie-breaker: a reserved term that no request can name stands for the
+     * key instead, added to the returned map.
+     *
+     * @param array<string, string> $fieldMap
+     * @return array{string, array<string, string>}
+     */
+    private function tieTerm(ResourceModelQuery $source, array $fieldMap): array
+    {
+        $primaryKey = ResourceModelMetadataRegistry::default()->for($source->resourceModelClass())->primaryKeyProperty ?? 'id';
+        $field = array_search($primaryKey, $fieldMap, true);
+        if (is_string($field)) {
+            return [$field, $fieldMap];
+        }
+        if (!isset($fieldMap[$primaryKey])) {
+            return [$primaryKey, $fieldMap];
+        }
+
+        return [self::PRIMARY_KEY_TERM, $fieldMap + [self::PRIMARY_KEY_TERM => $primaryKey]];
     }
 
     /**

@@ -5,6 +5,12 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- `paginate()` and `paginateAs()` on an ordered query append the primary key, ascending, as the last order term unless it is already one. An order with ties left the order of the tied rows to the database, and MySQL changes it with the OFFSET: on 500 rows ordered by a three-value column, 25 pages of 20 showed 141 rows twice and 141 never. A query with no order and a model with no primary key are unchanged. The extra term can turn a sort that an index covered into a filesort; an index on (order columns, primary key) covers it again.
+- The collection compiler breaks sort ties on the model's primary key, mapped through the field map, instead of a literal `id`, which named a column a model keyed on another property does not have.
+
 ## 2026.12.11.2245 — 2026-12-11
 
 ### Changed
