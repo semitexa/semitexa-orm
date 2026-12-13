@@ -5,7 +5,7 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.13.1727 — 2026-12-13
 
 ### Added
 - `#[OwnerScoped(column: 'owner_id')]` keeps one account's rows apart from another's inside the same tenant. The repository filters every read by the signed-in account of the request, writes that account into the owner column whatever the model holds, and refuses an update or delete of another account's row the same way as a missing one. With nobody signed in and no owner named, the query throws `OwnerScopeMissingException` before any SQL runs. On the repository, `forOwner($id)` names the account (a queued job, a command) and `acrossOwners(SystemScopeToken::issue())` reads every account's rows; a bare query takes the same as `withOwnerScope(OwnerScope::of($id))` or `withOwnerScope(OwnerScope::across($token))`. `withoutTenantScope()` does not lift the owner scope.
