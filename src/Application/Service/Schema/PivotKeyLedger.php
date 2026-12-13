@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace Semitexa\Orm\Application\Service\Schema;
 
 /**
- * The pivot tables SchemaCollector met, with the two key names and the
+ * SchemaCollector checks every ManyToMany declaration here as it reads it:
+ * two resources of one table may declare the same property, and the
+ * table definition keeps only the last.
+ *
+ * The pivot tables met so far, with the two key names and the
  * relation that declared each first. A later declaration of the same pivot
  * must name the same two columns: the other side of one pivot (Post::tags,
  * Tag::posts) names them swapped, which matches. A different pair was
@@ -17,19 +21,21 @@ final class PivotKeyLedger
     private array $pivots = [];
 
     /**
-     * True for the first declaration of $pivotTable. A later one is false,
-     * and adds an error to $errors when it names other keys than the first.
+     * Records the first declaration of $pivotTable; adds an error to $errors
+     * when a later one names other keys. Whether the pivot is built is the
+     * collector's to decide: a first declaration whose target cannot be
+     * resolved builds nothing, and the next one still may.
      *
      * @param array<string> $errors
      */
-    public function first(string $pivotTable, string $foreignKey, string $relatedKey, string $by, array &$errors): bool
+    public function check(string $pivotTable, string $foreignKey, string $relatedKey, string $by, array &$errors): void
     {
         $keys = self::keys($foreignKey, $relatedKey);
         $first = $this->pivots[$pivotTable] ?? null;
         if ($first === null) {
             $this->pivots[$pivotTable] = ['keys' => $keys, 'by' => $by];
 
-            return true;
+            return;
         }
         if ($first['keys'] !== $keys) {
             $errors[] = sprintf(
@@ -42,8 +48,6 @@ final class PivotKeyLedger
                 implode("', '", $first['keys']),
             );
         }
-
-        return false;
     }
 
     /** @return list<string> */

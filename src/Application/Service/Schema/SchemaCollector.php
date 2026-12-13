@@ -41,6 +41,7 @@ class SchemaCollector
 
     /** @var string[] */
     private array $warnings = [];
+    private PivotKeyLedger $pivotKeys;
 
     /**
      * @param string $driver The database driver ('mysql' or 'sqlite')
@@ -58,6 +59,7 @@ class SchemaCollector
     {
         $this->errors = [];
         $this->warnings = [];
+        $this->pivotKeys = new PivotKeyLedger();
 
         // A name discovery returns but cannot load (a stale index) is reported.
         $classes = array_values(array_filter($discovered = $this->classDiscovery()->findClassesWithAttribute(FromTable::class), 'class_exists'));
@@ -344,8 +346,8 @@ class SchemaCollector
         }
 
         foreach ($property->getAttributes(ManyToMany::class) as $attr) {
-            /** @var ManyToMany $rel */
-            $rel = $attr->newInstance();
+            $rel = $attr->newInstance(); // ReflectionAttribute<ManyToMany>
+            $this->pivotKeys->check($rel->pivotTable, $rel->foreignKey, $rel->relatedKey, $property->class . '::$' . $propName, $this->errors);
             $table->addRelation($propName, 'many_to_many', $rel->target, $rel->foreignKey, $rel->pivotTable, $rel->relatedKey, $rel->onDelete, $rel->onUpdate);
         }
     }
@@ -471,9 +473,8 @@ class SchemaCollector
             }
         }
 
-        $declared = new PivotKeyLedger();
         foreach ($tables as $tableName => $table) {
-            foreach ($table->getRelations() as $property => $relation) {
+            foreach ($table->getRelations() as $relation) {
                 if ($relation->type !== 'many_to_many') {
                     continue;
                 }
@@ -484,8 +485,8 @@ class SchemaCollector
                 if ($pivotTable === null || $relatedKey === null || $targetClass === '') {
                     continue;
                 }
-                if (!$declared->first($pivotTable, $foreignKey, $relatedKey, "Table '{$tableName}' relation \${$property}", $this->errors) || isset($tables[$pivotTable])) {
-                    continue; // declared before (its other side, or an error now), or a model maps the pivot itself
+                if (isset($tables[$pivotTable])) {
+                    continue; // built from another declaration (its other side), or a model maps the pivot itself
                 }
                 $this->assertValidIdentifier($pivotTable, "pivot table '{$pivotTable}'");
                 $targetTable = $classToTable[$targetClass] ?? null;

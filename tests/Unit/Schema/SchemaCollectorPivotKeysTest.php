@@ -9,6 +9,9 @@ use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Orm\Application\Service\Schema\SchemaCollector;
 use Semitexa\Orm\Tests\Fixture\Schema\InvalidPivotLabelModel;
+use Semitexa\Orm\Tests\Fixture\Schema\InvalidPivotPostSliceModel;
+use Semitexa\Orm\Tests\Fixture\Schema\PivotPartnerModel;
+use Semitexa\Orm\Tests\Fixture\Schema\PivotUnresolvedModel;
 use Semitexa\Orm\Tests\Fixture\Schema\PivotPostModel;
 use Semitexa\Orm\Tests\Fixture\Schema\PivotTagModel;
 
@@ -46,9 +49,35 @@ final class SchemaCollectorPivotKeysTest extends TestCase
         $collector->collect();
 
         self::assertSame(
-            ["Pivot table 'pivot_post_tags': Table 'pivot_labels' relation \$posts names its keys 'label_id', 'post_id', "
-                . "but Table 'pivot_posts' relation \$tags declared it with 'post_id', 'tag_id'. Both sides of one pivot name the same two columns."],
+            ["Pivot table 'pivot_post_tags': " . InvalidPivotLabelModel::class . "::\$posts names its keys 'label_id', 'post_id', "
+                . "but " . PivotPostModel::class . "::\$tags declared it with 'post_id', 'tag_id'. Both sides of one pivot name the same two columns."],
             $collector->getErrors(),
         );
+    }
+
+    /** Two resources of one table: the table keeps the last $tags, so the check runs on each declaration as it is read. */
+    #[Test]
+    public function a_second_resource_of_one_table_redeclaring_the_relation_with_other_keys_is_an_error(): void
+    {
+        $collector = $this->collector([PivotPostModel::class, InvalidPivotPostSliceModel::class, PivotTagModel::class]);
+        $collector->collect();
+
+        self::assertSame(
+            ["Pivot table 'pivot_post_tags': " . InvalidPivotPostSliceModel::class . "::\$tags names its keys 'post_id', 'label_id', "
+                . "but " . PivotPostModel::class . "::\$tags declared it with 'post_id', 'tag_id'. Both sides of one pivot name the same two columns."],
+            $collector->getErrors(),
+        );
+    }
+
+    /** A first declaration that builds nothing (its target is not a table) leaves the pivot to the next one. */
+    #[Test]
+    public function a_pivot_whose_first_declaration_cannot_build_it_is_built_by_the_next(): void
+    {
+        $collector = $this->collector([PivotUnresolvedModel::class, PivotPartnerModel::class]);
+        $tables = $collector->collect();
+
+        self::assertSame([], $collector->getErrors());
+        self::assertArrayHasKey('pivot_orphan_links', $tables);
+        self::assertSame(['id', 'other_id', 'orphan_id'], array_keys($tables['pivot_orphan_links']->getColumns()));
     }
 }

@@ -101,8 +101,7 @@ final class ResourceModelMetadataValidator
             // One name for both sides makes a pivot with one key column: a sync then saves only one side.
             if (
                 $relation->kind === RelationKind::ManyToMany
-                && $relation->relatedKey !== null
-                && strcasecmp($relation->foreignKey, $relation->relatedKey) === 0
+                && strcasecmp($relation->foreignKey, $relation->relatedKey ?? '') === 0
             ) {
                 throw new InvalidRelationDeclarationException(sprintf(
                     "ManyToMany relation %s::$%s names '%s' as both its foreignKey and its relatedKey, so its pivot table has one key column and saves only one side. "
