@@ -28,11 +28,13 @@ use Semitexa\Orm\Adapter\ServerCapability;
  * self-heal (SingleConnectionPool → ConnectionPool upgrade) rebuilds them, and
  * a captured instance would pin the stale pre-upgrade object.
  *
- * This decorator is deliberately NOT returned by OrmManager::getAdapter():
- * consumers (semitexa-update, SyncEngine, TransactionManager itself) branch on
- * `instanceof MysqlAdapter/SqliteAdapter` for dialect decisions, and wrapping
- * the adapter there would silently disable those branches. Repositories and
- * stores' raw SQL get it (OrmManager::getQueryAdapter()); none dialect-branch.
+ * This decorator is not what OrmManager::getAdapter() returns. That was first
+ * because consumers (semitexa-update, SyncEngine, TransactionManager itself)
+ * branched on `instanceof MysqlAdapter/SqliteAdapter`, which a wrapper would have
+ * silently disabled. They ask DialectResolver now, and this decorator answers
+ * its dialect (dialect() below), so that reason is gone; returning it from
+ * getAdapter() would still be its own change. Repositories and stores' raw SQL
+ * get it (OrmManager::getQueryAdapter()).
  */
 final class TransactionAwareAdapter implements DialectAwareInterface, DatabaseAdapterInterface
 {
