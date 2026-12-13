@@ -16,13 +16,14 @@ namespace Semitexa\Orm\Adapter;
  * not built one yet. That looks like it works immediately after a restart and
  * records nothing from then on.
  *
- * Wrapping *unconditionally* fixes the timing and breaks something worse: the ORM
- * asks `$adapter instanceof SqliteAdapter` in four places to decide whether a
- * connection needs pooling, and a wrapper is not that type. The transaction
- * manager then reaches for a pool the SQLite adapter does not have.
+ * Wrapping *unconditionally* fixed the timing and, when this was written, broke
+ * something worse: the ORM asked `$adapter instanceof SqliteAdapter` to decide
+ * whether a connection needs pooling, a wrapper is not that type, and the
+ * transaction manager reached for a pool the SQLite adapter does not have. Those
+ * checks ask the dialect now (DialectResolver), which a decorator answers too.
  *
- * So the adapters record for themselves, through this class. No wrapper, no type
- * hidden from the checks that depend on it.
+ * The adapters still record for themselves, through this class: no wrapper, and
+ * no second object between a consumer and the connection it holds.
  *
  * ## Why the state is static
  *
