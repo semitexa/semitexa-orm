@@ -14,9 +14,8 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 - `upsert()` refuses an owner-scoped model for now. The validator refuses an owner column the model does not declare, or one that is its primary key.
 
 ### Fixed
+- A `#[ManyToMany]` naming one column as both `foreignKey` and `relatedKey` is refused at boot, naming the relation. Its pivot table had one key column, so a sync saved only one side; a relation to its own class needs two names (`user_id`, `friend_id`). A second declaration of one pivot table whose key names differ from the first is now an error from `orm:sync`, `orm:diff` and `ai:verify`; it was skipped, and its side wrote columns the table did not have. The two sides of one pivot (`Post::$tags`, `Tag::$posts`) name the same keys swapped and pass as before.
 - `orm:diff` prints one `~ ALTER TABLE` section per table with every column and index change of that table. An added or dropped index used to follow the last column section with no heading of its own, so a `DROP INDEX` read as part of another table.
-
-### Fixed
 - `paginate()` and `paginateAs()` on an ordered query append the primary key, ascending, as the last order term unless it is already one. An order with ties left the order of the tied rows to the database, and MySQL changes it with the OFFSET: on 500 rows ordered by a three-value column, 25 pages of 20 showed 141 rows twice and 141 never. A query with no order and a model with no primary key are unchanged. The extra term can turn a sort that an index covered into a filesort; an index on (order columns, primary key) covers it again.
 - The collection compiler breaks sort ties on the model's primary key, mapped through the field map, instead of a literal `id`, which named a column a model keyed on another property does not have.
 
