@@ -781,13 +781,18 @@ final class AggregateWriteEngine
             return;
         }
 
+        // The relation is a set: a related key given twice ([1, 1, 2], or one
+        // model and its id) is one row, the first kept. Inserted twice, it
+        // broke the pivot's UNIQUE(fk, relatedKey) and failed the whole save.
         $rows = [];
         foreach ($this->iterableValue($value) as $item) {
-            $rows[] = [
+            $relatedId = $this->extractRelatedIdentifier($item, $relation);
+            $rows[is_int($relatedId) || is_string($relatedId) ? 'k:' . $relatedId : serialize($relatedId)] ??= [
                 $relation->foreignKey => $parentId,
-                $relation->relatedKey => $this->extractRelatedIdentifier($item, $relation),
+                $relation->relatedKey => $relatedId,
             ];
         }
+        $rows = array_values($rows);
         if ($rows === []) {
             return;
         }
