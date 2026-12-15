@@ -19,10 +19,12 @@ final class FkAwareComparatorStub extends AbstractSchemaComparator
 {
     /**
      * @param array<string, bool> $fkIndexNames
+     * @param array<string, true> $referencedColumns "table.column" a foreign key in the database points at
      */
-    public function __construct(array $fkIndexNames)
+    public function __construct(array $fkIndexNames, array $referencedColumns = [])
     {
         $this->fkIndexNames = $fkIndexNames;
+        $this->referencedColumns = $referencedColumns;
     }
 
     /**

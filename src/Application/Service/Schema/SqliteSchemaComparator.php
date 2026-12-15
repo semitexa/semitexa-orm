@@ -59,6 +59,7 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
 
         $this->fkIndexNames = $this->readFkIndexNames();
         $dbFks = $this->readDbForeignKeys();
+        $this->referencedColumns = self::referencedColumnsOf($dbFks);
 
         foreach ($codeSchema as $tableName => $tableDefinition) {
             if (!isset($dbSchema[$tableName])) {

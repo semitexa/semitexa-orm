@@ -41,6 +41,7 @@ class SchemaComparator extends AbstractSchemaComparator
         $this->fkIndexNames = $this->readFkIndexNames();
 
         $dbFks = $this->readDbForeignKeys();
+        $this->referencedColumns = self::referencedColumnsOf($dbFks);
 
         // Tables in code but not in DB → CREATE
         foreach ($codeSchema as $tableName => $tableDefinition) {

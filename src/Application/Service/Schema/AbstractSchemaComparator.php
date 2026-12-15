@@ -46,6 +46,31 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
      * @var array<string, bool>
      */
     protected array $fkIndexNames = [];
+
+    /**
+     * "table.column" of every column a foreign key in the database points at.
+     * A unique index holding one may be the parent key of a constraint this
+     * ORM did not declare (it only references primary keys): SQLite wants a
+     * parent key of exactly the referenced columns and MySQL an index led by
+     * them, so widening that index is not planned as safe (CodeRabbit, orm#153).
+     *
+     * @var array<string, true>
+     */
+    protected array $referencedColumns = [];
+
+    /**
+     * @param iterable<array{referencedTable: string, referencedColumn: string}> $dbFks
+     * @return array<string, true>
+     */
+    protected static function referencedColumnsOf(iterable $dbFks): array
+    {
+        $referenced = [];
+        foreach ($dbFks as $fk) {
+            $referenced[$fk['referencedTable'] . '.' . $fk['referencedColumn']] = true;
+        }
+
+        return $referenced;
+    }
     protected function compareTable(TableDefinition $code, DbTableState $db, SchemaDiff $diff): void
     {
         $tableName = $code->name;
@@ -114,7 +139,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 if ($idx->columns !== $dbIdx->columns || $idx->unique !== $dbIdx->unique) {
                     $diff->addDropIndex($tableName, $codeName);
                     $diff->addAddIndex($tableName, $idx, $codeName);
-                    if ($idx->unique && $dbIdx->unique && array_diff($dbIdx->columns, $idx->columns) === []) {
+                    if ($idx->unique && $dbIdx->unique && array_diff($dbIdx->columns, $idx->columns) === [] && !$this->anyReferenced($tableName, $dbIdx->columns)) {
                         $diff->markUniqueIndexWidened($tableName, $codeName);
                     }
                 }
@@ -187,5 +212,17 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
             is_int($value), is_float($value) => (string) $value,
             default => throw new \UnexpectedValueException(sprintf('The schema catalog returned %s for %s, not text.', get_debug_type($value), $column)),
         };
+    }
+
+    /** @param array<string> $columns */
+    private function anyReferenced(string $tableName, array $columns): bool
+    {
+        foreach ($columns as $column) {
+            if (isset($this->referencedColumns[$tableName . '.' . $column])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

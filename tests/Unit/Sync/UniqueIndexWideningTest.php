@@ -39,23 +39,47 @@ final class UniqueIndexWideningTest extends TestCase
     #[Test]
     public function narrowing_a_unique_key_or_making_an_index_unique_is_not(): void
     {
-        $narrowed = self::compare(
-            new IndexDefinition(['tenant_id', 'kind'], true, 'uniq_node'),
-            new DbIndexState('uniq_node', ['tenant_id', 'kind', 'title_key'], true),
-        );
-        self::assertFalse($narrowed->isUniqueIndexWidened('nodes', 'uniq_node'), 'a narrower key can be violated by rows already there');
+        $cases = [
+            'a narrower key can be violated by rows already there' => [
+                new IndexDefinition(['tenant_id', 'kind'], true, 'uniq_node'),
+                new DbIndexState('uniq_node', ['tenant_id', 'kind', 'title_key'], true),
+            ],
+            'a new uniqueness can be violated' => [
+                new IndexDefinition(['tenant_id', 'owner_id', 'kind'], true, 'uniq_node'),
+                new DbIndexState('uniq_node', ['tenant_id', 'kind'], false),
+            ],
+            'a column dropped from the key' => [
+                new IndexDefinition(['tenant_id', 'owner_id'], true, 'uniq_node'),
+                new DbIndexState('uniq_node', ['tenant_id', 'kind'], true),
+            ],
+        ];
+        foreach ($cases as $why => [$code, $db]) {
+            $diff = self::compare($code, $db);
+            // The index is replaced, so the mark's absence is the decision, not an empty diff.
+            self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes(), $why);
+            self::assertSame($code->columns, $diff->getAddIndexes()['nodes'][0]['index']->columns, $why);
+            self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'), $why);
+        }
+    }
 
-        $madeUnique = self::compare(
-            new IndexDefinition(['tenant_id', 'owner_id', 'kind'], true, 'idx_node'),
-            new DbIndexState('idx_node', ['tenant_id', 'kind'], false),
+    /**
+     * A unique index may be the parent key of a foreign key this ORM did not
+     * declare: a wider index no longer serves it (SQLite wants the exact
+     * columns), so widening it stays destructive (CodeRabbit, orm#153).
+     */
+    #[Test]
+    public function a_key_a_foreign_key_points_at_is_not_widened_safely(): void
+    {
+        $diff = new SchemaDiff();
+        (new FkAwareComparatorStub([], ['nodes.title_key' => true]))->runCompareIndexes(
+            'nodes',
+            [new IndexDefinition(['title_key', 'owner_id'], true, 'uniq_node')],
+            [new DbIndexState('uniq_node', ['title_key'], true)],
+            $diff,
         );
-        self::assertFalse($madeUnique->isUniqueIndexWidened('nodes', 'idx_node'), 'a new uniqueness can be violated');
 
-        $swapped = self::compare(
-            new IndexDefinition(['tenant_id', 'owner_id'], true, 'uniq_node'),
-            new DbIndexState('uniq_node', ['tenant_id', 'kind'], true),
-        );
-        self::assertFalse($swapped->isUniqueIndexWidened('nodes', 'uniq_node'), 'a column dropped from the key');
+        self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes());
+        self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
     }
 
     #[Test]
@@ -70,11 +94,24 @@ final class UniqueIndexWideningTest extends TestCase
             new DbIndexState('uniq_node', ['tenant_id', 'title_key'], true),
         );
 
-        foreach (['mysql' => self::mysql(), 'sqlite' => new SingleConnectionAdapter(new \PDO('sqlite::memory:'), '3.40')] as $dialect => $adapter) {
-            $engine = new SyncEngine($adapter);
-            self::assertSame([false], self::destructiveFlags($engine->buildPlan($widened)->getOperations()), $dialect . ': widened');
-            self::assertContains(true, self::destructiveFlags($engine->buildPlan($narrowed)->getOperations()), $dialect . ': narrowed');
-        }
+        $mysql = new SyncEngine(self::mysql());
+        // One combined ALTER on MySQL: drop and re-add in one statement.
+        self::assertSame(
+            [['DropIndex', false, 'ALTER TABLE `nodes` DROP INDEX `uniq_node`, ADD UNIQUE INDEX `uniq_node` (`tenant_id`, `owner_id`, `title_key`)']],
+            self::operations($mysql->buildPlan($widened)->getOperations()),
+        );
+        self::assertSame([['DropIndex', true]], array_map(static fn (array $op): array => [$op[0], $op[1]], self::operations($mysql->buildPlan($narrowed)->getOperations())));
+
+        // SQLite: DROP, then CREATE.
+        $sqlite = new SyncEngine(new SingleConnectionAdapter(new \PDO('sqlite::memory:'), '3.40'));
+        self::assertSame(
+            [['DropIndex', false], ['AddIndex', false]],
+            array_map(static fn (array $op): array => [$op[0], $op[1]], self::operations($sqlite->buildPlan($widened)->getOperations())),
+        );
+        self::assertSame(
+            [['DropIndex', true], ['AddIndex', false]],
+            array_map(static fn (array $op): array => [$op[0], $op[1]], self::operations($sqlite->buildPlan($narrowed)->getOperations())),
+        );
     }
 
     private static function compare(IndexDefinition $code, DbIndexState $db): SchemaDiff
@@ -87,17 +124,16 @@ final class UniqueIndexWideningTest extends TestCase
 
     /**
      * @param iterable<\Semitexa\Orm\Domain\Model\DdlOperation> $operations
-     * @return list<bool>
+     * @return list<array{0: string, 1: bool, 2: string}> type, destructive, SQL — in plan order
      */
-    private static function destructiveFlags(iterable $operations): array
+    private static function operations(iterable $operations): array
     {
-        $flags = [];
+        $out = [];
         foreach ($operations as $operation) {
-            $flags[] = $operation->isDestructive;
+            $out[] = [$operation->type->name, $operation->isDestructive, $operation->sql];
         }
 
-        // SQLite recreates in two statements (DROP then CREATE): one flag for the pair.
-        return array_values(array_unique($flags));
+        return $out;
     }
 
     /** An adapter that does not name its dialect: sync plans MySQL for it. */
