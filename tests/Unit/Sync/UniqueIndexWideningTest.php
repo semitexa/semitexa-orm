@@ -57,7 +57,7 @@ final class UniqueIndexWideningTest extends TestCase
             $diff = self::compare($code, $db);
             // The index is replaced, so the mark's absence is the decision, not an empty diff.
             self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes(), $why);
-            self::assertSame($code->columns, $diff->getAddIndexes()['nodes'][0]['index']->columns, $why);
+            self::assertEquals(['nodes' => [['index' => $code, 'name' => 'uniq_node']]], $diff->getAddIndexes(), $why);
             self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'), $why);
         }
     }
@@ -100,17 +100,26 @@ final class UniqueIndexWideningTest extends TestCase
             [['DropIndex', false, 'ALTER TABLE `nodes` DROP INDEX `uniq_node`, ADD UNIQUE INDEX `uniq_node` (`tenant_id`, `owner_id`, `title_key`)']],
             self::operations($mysql->buildPlan($widened)->getOperations()),
         );
-        self::assertSame([['DropIndex', true]], array_map(static fn (array $op): array => [$op[0], $op[1]], self::operations($mysql->buildPlan($narrowed)->getOperations())));
+        self::assertSame(
+            [['DropIndex', true, 'ALTER TABLE `nodes` DROP INDEX `uniq_node`, ADD UNIQUE INDEX `uniq_node` (`tenant_id`)']],
+            self::operations($mysql->buildPlan($narrowed)->getOperations()),
+        );
 
         // SQLite: DROP, then CREATE.
         $sqlite = new SyncEngine(new SingleConnectionAdapter(new \PDO('sqlite::memory:'), '3.40'));
         self::assertSame(
-            [['DropIndex', false], ['AddIndex', false]],
-            array_map(static fn (array $op): array => [$op[0], $op[1]], self::operations($sqlite->buildPlan($widened)->getOperations())),
+            [
+                ['DropIndex', false, 'DROP INDEX "uniq_node"'],
+                ['AddIndex', false, 'CREATE UNIQUE INDEX "uniq_node" ON "nodes" ("tenant_id", "owner_id", "title_key")'],
+            ],
+            self::operations($sqlite->buildPlan($widened)->getOperations()),
         );
         self::assertSame(
-            [['DropIndex', true], ['AddIndex', false]],
-            array_map(static fn (array $op): array => [$op[0], $op[1]], self::operations($sqlite->buildPlan($narrowed)->getOperations())),
+            [
+                ['DropIndex', true, 'DROP INDEX "uniq_node"'],
+                ['AddIndex', false, 'CREATE UNIQUE INDEX "uniq_node" ON "nodes" ("tenant_id")'],
+            ],
+            self::operations($sqlite->buildPlan($narrowed)->getOperations()),
         );
     }
 
