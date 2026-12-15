@@ -9,6 +9,11 @@ use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\QueryResult;
 use Semitexa\Orm\Adapter\ServerCapability;
+use Semitexa\Orm\Adapter\SqliteAdapter;
+use Semitexa\Orm\Adapter\SqliteType;
+use Semitexa\Orm\Application\Service\Schema\SqliteSchemaComparator;
+use Semitexa\Orm\Domain\Model\ColumnDefinition;
+use Semitexa\Orm\Domain\Model\TableDefinition;
 use Semitexa\Orm\Application\Service\Sync\SyncEngine;
 use Semitexa\Orm\Application\Service\Transaction\SingleConnectionAdapter;
 use Semitexa\Orm\Domain\Model\DbIndexState;
@@ -120,6 +125,45 @@ final class UniqueIndexWideningTest extends TestCase
             $diff->getAddIndexes(),
         );
         self::assertTrue($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
+    #[Test]
+    public function a_reordered_key_that_gains_nothing_is_not_widened(): void
+    {
+        $diff = self::compare(
+            new IndexDefinition(['b', 'a'], true, 'uniq_node'),
+            new DbIndexState('uniq_node', ['a', 'b'], true),
+        );
+
+        self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes());
+        self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
+    /**
+     * SQLite lists two foreign keys on one column as two rows; the comparator
+     * keeps one per child column, so the parent key of the other must be
+     * noted before that (CodeRabbit, orm#153). A real database, not a stub.
+     */
+    #[Test]
+    public function every_parent_key_a_sqlite_column_points_at_is_seen(): void
+    {
+        $adapter = new SqliteAdapter('sqlite::memory:');
+        $adapter->execute('CREATE TABLE nodes (id TEXT PRIMARY KEY, title_key TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\')');
+        $adapter->execute('CREATE UNIQUE INDEX uniq_node ON nodes (title_key)');
+        $adapter->execute('CREATE TABLE other (id TEXT PRIMARY KEY, title_key TEXT NOT NULL)');
+        $adapter->execute('CREATE UNIQUE INDEX uniq_other ON other (title_key)');
+        $adapter->execute('CREATE TABLE child (id TEXT PRIMARY KEY, ref TEXT REFERENCES other(title_key) REFERENCES nodes(title_key))');
+
+        $nodes = new TableDefinition('nodes');
+        $nodes->addColumn(new ColumnDefinition(name: 'id', type: SqliteType::Varchar, phpType: 'string', isPrimaryKey: true, pkStrategy: 'manual'));
+        $nodes->addColumn(new ColumnDefinition(name: 'title_key', type: SqliteType::Varchar, phpType: 'string'));
+        $nodes->addColumn(new ColumnDefinition(name: 'owner_id', type: SqliteType::Varchar, phpType: 'string'));
+        $nodes->addIndex(new IndexDefinition(['title_key', 'owner_id'], true, 'uniq_node'));
+
+        $diff = (new SqliteSchemaComparator($adapter))->compare(['nodes' => $nodes]);
+
+        self::assertSame(['uniq_node'], $diff->getDropIndexes()['nodes'] ?? null);
+        self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'), 'child.ref points at nodes.title_key too');
     }
 
     #[Test]

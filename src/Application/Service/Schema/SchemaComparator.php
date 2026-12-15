@@ -40,8 +40,8 @@ class SchemaComparator extends AbstractSchemaComparator
         // named after the constraint.
         $this->fkIndexNames = $this->readFkIndexNames();
 
+        $this->referencedColumns = [];
         $dbFks = $this->readDbForeignKeys();
-        $this->referencedColumns = self::referencedColumnsOf($dbFks);
 
         // Tables in code but not in DB → CREATE
         foreach ($codeSchema as $tableName => $tableDefinition) {
@@ -345,6 +345,9 @@ class SchemaComparator extends AbstractSchemaComparator
 
         $fks = [];
         foreach ($result->rows as $row) {
+            // Every row, before the map below keeps one per constraint: a
+            // composite key's other columns are parent keys too.
+            $this->referencedColumns[self::text($row, 'REFERENCED_TABLE_NAME') . '.' . self::text($row, 'REFERENCED_COLUMN_NAME')] = true;
             $fks[self::text($row, 'CONSTRAINT_NAME')] = [
                 'table'            => self::text($row, 'TABLE_NAME'),
                 'column'           => self::text($row, 'COLUMN_NAME'),

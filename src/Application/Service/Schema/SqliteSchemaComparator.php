@@ -58,8 +58,8 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
         $this->newTableNames = [];
 
         $this->fkIndexNames = $this->readFkIndexNames();
+        $this->referencedColumns = [];
         $dbFks = $this->readDbForeignKeys();
-        $this->referencedColumns = self::referencedColumnsOf($dbFks);
 
         foreach ($codeSchema as $tableName => $tableDefinition) {
             if (!isset($dbSchema[$tableName])) {
@@ -350,6 +350,11 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
                 if ($from === '' || $referencedTable === '') {
                     continue;
                 }
+
+                // Every row, before the map below keeps one per child column: two
+                // keys on one column, or a composite one, point at more than one
+                // parent key (CodeRabbit, orm#153).
+                $this->referencedColumns[$referencedTable . '.' . $this->stringValue($fk['to'] ?? 'id', 'id')] = true;
 
                 // SQLite FK names are numeric IDs from PRAGMA
                 $constraintName = "fk_{$tableName}_{$from}";

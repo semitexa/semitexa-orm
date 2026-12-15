@@ -53,24 +53,13 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
      * ORM did not declare (it only references primary keys): SQLite wants a
      * parent key of exactly the referenced columns and MySQL an index led by
      * them, so widening that index is not planned as safe (CodeRabbit, orm#153).
+     * Each comparator fills it from every foreign-key row it reads, before
+     * those rows are folded into one per constraint.
      *
      * @var array<string, true>
      */
     protected array $referencedColumns = [];
 
-    /**
-     * @param iterable<array{referencedTable: string, referencedColumn: string}> $dbFks
-     * @return array<string, true>
-     */
-    protected static function referencedColumnsOf(iterable $dbFks): array
-    {
-        $referenced = [];
-        foreach ($dbFks as $fk) {
-            $referenced[$fk['referencedTable'] . '.' . $fk['referencedColumn']] = true;
-        }
-
-        return $referenced;
-    }
     protected function compareTable(TableDefinition $code, DbTableState $db, SchemaDiff $diff): void
     {
         $tableName = $code->name;
@@ -144,6 +133,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                     if (
                         $idx->unique && $dbIdx->unique
                         && array_diff($dbIdx->columns, $idx->columns) === []
+                        && array_diff($idx->columns, $dbIdx->columns) !== [] // gains a column: a reorder alone is not this
                         && !$this->anyReferenced($tableName, $dbIdx->columns)
                         && !isset($this->fkIndexNames[$tableName . '.' . $codeName])
                     ) {
