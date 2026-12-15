@@ -139,12 +139,21 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 if ($idx->columns !== $dbIdx->columns || $idx->unique !== $dbIdx->unique) {
                     $diff->addDropIndex($tableName, $codeName);
                     $diff->addAddIndex($tableName, $idx, $codeName);
-                    if ($idx->unique && $dbIdx->unique && array_diff($dbIdx->columns, $idx->columns) === [] && !$this->anyReferenced($tableName, $dbIdx->columns)) {
+                    // Not when a foreign key of this table rests on the index: MySQL wants
+                    // one led by the key's columns, and refuses the drop (1553) otherwise.
+                    if (
+                        $idx->unique && $dbIdx->unique
+                        && array_diff($dbIdx->columns, $idx->columns) === []
+                        && !$this->anyReferenced($tableName, $dbIdx->columns)
+                        && !isset($this->fkIndexNames[$tableName . '.' . $codeName])
+                    ) {
                         $diff->markUniqueIndexWidened($tableName, $codeName);
                     }
                 }
-            } elseif (isset($dbByStructure[$structKey])) {
-                // Same structure exists under a different name — rename (drop old + add new)
+            } elseif (isset($dbByStructure[$structKey]) && !isset($codeIndexMap[$dbByStructure[$structKey]])) {
+                // Same structure exists under a different name — rename (drop old + add new).
+                // Not a db index a code index of its own name claims: that one is
+                // compared by name, and taking it here dropped it twice.
                 $dbName = $dbByStructure[$structKey];
                 $matchedDbNames[$dbName] = true;
                 if ($dbName !== $codeName) {

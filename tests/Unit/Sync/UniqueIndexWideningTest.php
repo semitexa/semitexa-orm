@@ -82,6 +82,46 @@ final class UniqueIndexWideningTest extends TestCase
         self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
     }
 
+    /**
+     * An index a foreign key of this table rests on: MySQL refuses to drop it
+     * (1553) unless another index is led by the key's columns, so the plan
+     * cannot call it safe (review, orm#153).
+     */
+    #[Test]
+    public function a_key_a_foreign_key_of_its_own_table_rests_on_is_not_widened_safely(): void
+    {
+        $diff = new SchemaDiff();
+        (new FkAwareComparatorStub(['nodes.uniq_node' => true]))->runCompareIndexes(
+            'nodes',
+            [new IndexDefinition(['tenant_id', 'owner_id'], true, 'uniq_node')],
+            [new DbIndexState('uniq_node', ['owner_id'], true)],
+            $diff,
+        );
+
+        self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes());
+        self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
+    /**
+     * A second code index with the old structure of a widened one is a new
+     * index, not a rename of it: the widened one is dropped once (review, orm#153).
+     */
+    #[Test]
+    public function an_index_claimed_by_its_name_is_never_also_renamed(): void
+    {
+        $diff = new SchemaDiff();
+        $wide = new IndexDefinition(['a', 'b'], true, 'uniq_node');
+        $narrow = new IndexDefinition(['a'], true, 'uniq_node_a');
+        (new FkAwareComparatorStub([]))->runCompareIndexes('nodes', [$narrow, $wide], [new DbIndexState('uniq_node', ['a'], true)], $diff);
+
+        self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes());
+        self::assertEquals(
+            ['nodes' => [['index' => $narrow, 'name' => 'uniq_node_a'], ['index' => $wide, 'name' => 'uniq_node']]],
+            $diff->getAddIndexes(),
+        );
+        self::assertTrue($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
     #[Test]
     public function sync_plans_a_widened_key_as_safe_and_any_other_recreation_as_destructive(): void
     {
