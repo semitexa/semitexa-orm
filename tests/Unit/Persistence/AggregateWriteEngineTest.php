@@ -188,6 +188,51 @@ final class AggregateWriteEngineTest extends TestCase
         ], $batchedInsert['params']);
     }
 
+    /** idea-orm-pivot-sync-collapses-repeated-keys: the relation is a set. */
+    #[Test]
+    public function a_related_key_given_twice_is_one_pivot_row_the_first_kept(): void
+    {
+        $adapter = new FakeDatabaseAdapter([]);
+        $engine = new AggregateWriteEngine($adapter, new ResourceModelHydrator());
+        $registry = new MapperRegistry();
+        $registry->build(
+            mapperClasses: [TaggedProductMapper::class],
+            domainModelClasses: [TaggedProductDomainModel::class],
+        );
+
+        $engine->insert(
+            new TaggedProductDomainModel(id: 'product-1', name: 'Product 1', tagIds: ['tag-2', 'tag-1', 'tag-2', 'tag-1']),
+            ValidTaggedProductResourceModel::class,
+            $registry,
+        );
+
+        $inserts = array_values(array_filter($adapter->executed, static fn (array $e): bool => str_contains($e['sql'], 'INSERT INTO `product_tags`')));
+        $this->assertCount(1, $inserts);
+        $this->assertSame([
+            'v0_0' => 'product-1', 'v0_1' => 'tag-2',
+            'v1_0' => 'product-1', 'v1_1' => 'tag-1',
+        ], $inserts[0]['params']);
+    }
+
+    #[Test]
+    public function a_related_item_that_is_neither_a_key_nor_a_model_is_still_refused(): void
+    {
+        $registry = new MapperRegistry();
+        $registry->build(
+            mapperClasses: [TaggedProductMapper::class],
+            domainModelClasses: [TaggedProductDomainModel::class],
+        );
+
+        $this->expectException(InvalidRelationWriteException::class);
+        $this->expectExceptionMessage('expects scalar identifiers or related resource models');
+        (new AggregateWriteEngine(new FakeDatabaseAdapter([]), new ResourceModelHydrator()))->insert(
+            // @phpstan-ignore argument.type (the wrong item is the point)
+            new TaggedProductDomainModel(id: 'product-1', name: 'Product 1', tagIds: ['tag-1', ['tag-1']]),
+            ValidTaggedProductResourceModel::class,
+            $registry,
+        );
+    }
+
     private function buildRegistry(): MapperRegistry
     {
         $registry = new MapperRegistry();
