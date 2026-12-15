@@ -347,7 +347,7 @@ class SchemaComparator extends AbstractSchemaComparator
         foreach ($result->rows as $row) {
             // Every row, before the map below keeps one per constraint: a
             // composite key's other columns are parent keys too.
-            $this->referencedColumns[self::text($row, 'REFERENCED_TABLE_NAME') . '.' . self::text($row, 'REFERENCED_COLUMN_NAME')] = true;
+            $this->noteReferenced(self::text($row, 'REFERENCED_TABLE_NAME'), self::text($row, 'REFERENCED_COLUMN_NAME'));
             $fks[self::text($row, 'CONSTRAINT_NAME')] = [
                 'table'            => self::text($row, 'TABLE_NAME'),
                 'column'           => self::text($row, 'COLUMN_NAME'),

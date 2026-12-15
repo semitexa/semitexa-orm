@@ -354,7 +354,7 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
                 // Every row, before the map below keeps one per child column: two
                 // keys on one column, or a composite one, point at more than one
                 // parent key (CodeRabbit, orm#153).
-                $this->referencedColumns[$referencedTable . '.' . $this->stringValue($fk['to'] ?? 'id', 'id')] = true;
+                $this->noteReferenced($referencedTable, $this->stringValue($fk['to'] ?? 'id', 'id'));
 
                 // SQLite FK names are numeric IDs from PRAGMA
                 $constraintName = "fk_{$tableName}_{$from}";

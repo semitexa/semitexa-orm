@@ -144,6 +144,21 @@ final class UniqueIndexWideningTest extends TestCase
      * keeps one per child column, so the parent key of the other must be
      * noted before that (CodeRabbit, orm#153). A real database, not a stub.
      */
+    /** CodeRabbit, orm#153: SQLite matches REFERENCES NODES(TITLE_KEY) to nodes.title_key. */
+    #[Test]
+    public function a_sqlite_reference_in_another_case_is_still_seen(): void
+    {
+        $adapter = new SqliteAdapter('sqlite::memory:');
+        $adapter->execute('CREATE TABLE nodes (id TEXT PRIMARY KEY, title_key TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\')');
+        $adapter->execute('CREATE UNIQUE INDEX uniq_node ON nodes (title_key)');
+        $adapter->execute('CREATE TABLE child (id TEXT PRIMARY KEY, ref TEXT REFERENCES NODES(TITLE_KEY))');
+
+        $diff = (new SqliteSchemaComparator($adapter))->compare(['nodes' => self::widenedNodes()]);
+
+        self::assertSame(['uniq_node'], $diff->getDropIndexes()['nodes'] ?? null);
+        self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
     #[Test]
     public function every_parent_key_a_sqlite_column_points_at_is_seen(): void
     {
@@ -154,13 +169,7 @@ final class UniqueIndexWideningTest extends TestCase
         $adapter->execute('CREATE UNIQUE INDEX uniq_other ON other (title_key)');
         $adapter->execute('CREATE TABLE child (id TEXT PRIMARY KEY, ref TEXT REFERENCES other(title_key) REFERENCES nodes(title_key))');
 
-        $nodes = new TableDefinition('nodes');
-        $nodes->addColumn(new ColumnDefinition(name: 'id', type: SqliteType::Varchar, phpType: 'string', isPrimaryKey: true, pkStrategy: 'manual'));
-        $nodes->addColumn(new ColumnDefinition(name: 'title_key', type: SqliteType::Varchar, phpType: 'string'));
-        $nodes->addColumn(new ColumnDefinition(name: 'owner_id', type: SqliteType::Varchar, phpType: 'string'));
-        $nodes->addIndex(new IndexDefinition(['title_key', 'owner_id'], true, 'uniq_node'));
-
-        $diff = (new SqliteSchemaComparator($adapter))->compare(['nodes' => $nodes]);
+        $diff = (new SqliteSchemaComparator($adapter))->compare(['nodes' => self::widenedNodes()]);
 
         self::assertSame(['uniq_node'], $diff->getDropIndexes()['nodes'] ?? null);
         self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'), 'child.ref points at nodes.title_key too');
@@ -258,5 +267,16 @@ final class UniqueIndexWideningTest extends TestCase
                 return '';
             }
         };
+    }
+
+    private static function widenedNodes(): TableDefinition
+    {
+        $nodes = new TableDefinition('nodes');
+        $nodes->addColumn(new ColumnDefinition(name: 'id', type: SqliteType::Varchar, phpType: 'string', isPrimaryKey: true, pkStrategy: 'manual'));
+        $nodes->addColumn(new ColumnDefinition(name: 'title_key', type: SqliteType::Varchar, phpType: 'string'));
+        $nodes->addColumn(new ColumnDefinition(name: 'owner_id', type: SqliteType::Varchar, phpType: 'string'));
+        $nodes->addIndex(new IndexDefinition(['title_key', 'owner_id'], true, 'uniq_node'));
+
+        return $nodes;
     }
 }

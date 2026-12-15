@@ -54,11 +54,19 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
      * parent key of exactly the referenced columns and MySQL an index led by
      * them, so widening that index is not planned as safe (CodeRabbit, orm#153).
      * Each comparator fills it from every foreign-key row it reads, before
-     * those rows are folded into one per constraint.
+     * those rows are folded into one per constraint, through
+     * {@see noteReferenced()}. Lowercase: SQLite matches identifiers without
+     * case (REFERENCES NODES(TITLE_KEY) names nodes.title_key), MySQL column
+     * names too, and a match too many only keeps a widening destructive.
      *
      * @var array<string, true>
      */
     protected array $referencedColumns = [];
+
+    protected function noteReferenced(string $table, string $column): void
+    {
+        $this->referencedColumns[strtolower($table . '.' . $column)] = true;
+    }
 
     protected function compareTable(TableDefinition $code, DbTableState $db, SchemaDiff $diff): void
     {
@@ -217,7 +225,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
     private function anyReferenced(string $tableName, array $columns): bool
     {
         foreach ($columns as $column) {
-            if (isset($this->referencedColumns[$tableName . '.' . $column])) {
+            if (isset($this->referencedColumns[strtolower($tableName . '.' . $column)])) {
                 return true;
             }
         }
