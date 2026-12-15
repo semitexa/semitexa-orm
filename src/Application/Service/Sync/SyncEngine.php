@@ -138,6 +138,8 @@ class SyncEngine
                     // Same index name is being dropped and re-added → combine into one statement
                     $entry = $addByTableAndName[$key];
                     $index = $entry['index'];
+                    // A unique key widened under its name loses nothing (SchemaDiff::markUniqueIndexWidened()).
+                    $widened = $diff->isUniqueIndexWidened($tableName, $indexName);
 
                     if ($this->isSqlite()) {
                         // SQLite: separate DROP and CREATE
@@ -145,7 +147,7 @@ class SyncEngine
                             sql: 'DROP INDEX ' . SqlIdentifier::quote($indexName, $q),
                             type: DdlOperationType::DropIndex,
                             tableName: $tableName,
-                            isDestructive: true,
+                            isDestructive: !$widened,
                             description: "Drop index '{$indexName}' from '{$tableName}'",
                         ));
                         $plan->addOperation(new DdlOperation(
@@ -166,7 +168,7 @@ class SyncEngine
                             sql: $sql,
                             type: DdlOperationType::DropIndex,
                             tableName: $tableName,
-                            isDestructive: true,
+                            isDestructive: !$widened,
                             description: "Recreate index '{$indexName}' on '{$tableName}'",
                         ));
                     }

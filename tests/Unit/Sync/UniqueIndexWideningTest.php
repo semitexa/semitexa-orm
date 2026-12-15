@@ -1,0 +1,282 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Orm\Tests\Unit\Sync;
+
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\QueryResult;
+use Semitexa\Orm\Adapter\ServerCapability;
+use Semitexa\Orm\Adapter\SqliteAdapter;
+use Semitexa\Orm\Adapter\SqliteType;
+use Semitexa\Orm\Application\Service\Schema\SqliteSchemaComparator;
+use Semitexa\Orm\Domain\Model\ColumnDefinition;
+use Semitexa\Orm\Domain\Model\TableDefinition;
+use Semitexa\Orm\Application\Service\Sync\SyncEngine;
+use Semitexa\Orm\Application\Service\Transaction\SingleConnectionAdapter;
+use Semitexa\Orm\Domain\Model\DbIndexState;
+use Semitexa\Orm\Domain\Model\IndexDefinition;
+use Semitexa\Orm\Domain\Model\SchemaDiff;
+use Semitexa\Orm\Tests\Unit\Schema\FkAwareComparatorStub;
+
+/**
+ * A unique index recreated under its name with every column it had and more
+ * (a key that gains owner_id) loses no data and cannot fail: every row unique
+ * under the narrower key is unique under the wider one. Sync plans it as safe,
+ * so a plain update applies it; anything else about an index stays destructive.
+ */
+final class UniqueIndexWideningTest extends TestCase
+{
+    #[Test]
+    public function a_unique_key_that_gains_columns_is_marked_widened(): void
+    {
+        $diff = self::compare(
+            new IndexDefinition(['tenant_id', 'owner_id', 'kind', 'title_key'], true, 'uniq_node'),
+            new DbIndexState('uniq_node', ['tenant_id', 'kind', 'title_key'], true),
+        );
+
+        self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes());
+        self::assertTrue($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
+    #[Test]
+    public function narrowing_a_unique_key_or_making_an_index_unique_is_not(): void
+    {
+        $cases = [
+            'a narrower key can be violated by rows already there' => [
+                new IndexDefinition(['tenant_id', 'kind'], true, 'uniq_node'),
+                new DbIndexState('uniq_node', ['tenant_id', 'kind', 'title_key'], true),
+            ],
+            'a new uniqueness can be violated' => [
+                new IndexDefinition(['tenant_id', 'owner_id', 'kind'], true, 'uniq_node'),
+                new DbIndexState('uniq_node', ['tenant_id', 'kind'], false),
+            ],
+            'a column dropped from the key' => [
+                new IndexDefinition(['tenant_id', 'owner_id'], true, 'uniq_node'),
+                new DbIndexState('uniq_node', ['tenant_id', 'kind'], true),
+            ],
+        ];
+        foreach ($cases as $why => [$code, $db]) {
+            $diff = self::compare($code, $db);
+            // The index is replaced, so the mark's absence is the decision, not an empty diff.
+            self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes(), $why);
+            self::assertEquals(['nodes' => [['index' => $code, 'name' => 'uniq_node']]], $diff->getAddIndexes(), $why);
+            self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'), $why);
+        }
+    }
+
+    /**
+     * A unique index may be the parent key of a foreign key this ORM did not
+     * declare: a wider index no longer serves it (SQLite wants the exact
+     * columns), so widening it stays destructive (CodeRabbit, orm#153).
+     */
+    #[Test]
+    public function a_key_a_foreign_key_points_at_is_not_widened_safely(): void
+    {
+        $diff = new SchemaDiff();
+        (new FkAwareComparatorStub([], ['nodes.title_key' => true]))->runCompareIndexes(
+            'nodes',
+            [new IndexDefinition(['title_key', 'owner_id'], true, 'uniq_node')],
+            [new DbIndexState('uniq_node', ['title_key'], true)],
+            $diff,
+        );
+
+        self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes());
+        self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
+    /**
+     * An index a foreign key of this table rests on: MySQL refuses to drop it
+     * (1553) unless another index is led by the key's columns, so the plan
+     * cannot call it safe (review, orm#153).
+     */
+    #[Test]
+    public function a_key_a_foreign_key_of_its_own_table_rests_on_is_not_widened_safely(): void
+    {
+        $diff = new SchemaDiff();
+        (new FkAwareComparatorStub(['nodes.uniq_node' => true]))->runCompareIndexes(
+            'nodes',
+            [new IndexDefinition(['tenant_id', 'owner_id'], true, 'uniq_node')],
+            [new DbIndexState('uniq_node', ['owner_id'], true)],
+            $diff,
+        );
+
+        self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes());
+        self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
+    /**
+     * A second code index with the old structure of a widened one is a new
+     * index, not a rename of it: the widened one is dropped once (review, orm#153).
+     */
+    #[Test]
+    public function an_index_claimed_by_its_name_is_never_also_renamed(): void
+    {
+        $diff = new SchemaDiff();
+        $wide = new IndexDefinition(['a', 'b'], true, 'uniq_node');
+        $narrow = new IndexDefinition(['a'], true, 'uniq_node_a');
+        (new FkAwareComparatorStub([]))->runCompareIndexes('nodes', [$narrow, $wide], [new DbIndexState('uniq_node', ['a'], true)], $diff);
+
+        self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes());
+        self::assertEquals(
+            ['nodes' => [['index' => $narrow, 'name' => 'uniq_node_a'], ['index' => $wide, 'name' => 'uniq_node']]],
+            $diff->getAddIndexes(),
+        );
+        self::assertTrue($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
+    #[Test]
+    public function a_reordered_key_that_gains_nothing_is_not_widened(): void
+    {
+        $diff = self::compare(
+            new IndexDefinition(['b', 'a'], true, 'uniq_node'),
+            new DbIndexState('uniq_node', ['a', 'b'], true),
+        );
+
+        self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes());
+        self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
+    /**
+     * SQLite lists two foreign keys on one column as two rows; the comparator
+     * keeps one per child column, so the parent key of the other must be
+     * noted before that (CodeRabbit, orm#153). A real database, not a stub.
+     */
+    /** CodeRabbit, orm#153: SQLite matches REFERENCES NODES(TITLE_KEY) to nodes.title_key. */
+    #[Test]
+    public function a_sqlite_reference_in_another_case_is_still_seen(): void
+    {
+        $adapter = new SqliteAdapter('sqlite::memory:');
+        $adapter->execute('CREATE TABLE nodes (id TEXT PRIMARY KEY, title_key TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\')');
+        $adapter->execute('CREATE UNIQUE INDEX uniq_node ON nodes (title_key)');
+        $adapter->execute('CREATE TABLE child (id TEXT PRIMARY KEY, ref TEXT REFERENCES NODES(TITLE_KEY))');
+
+        $diff = (new SqliteSchemaComparator($adapter))->compare(['nodes' => self::widenedNodes()]);
+
+        self::assertSame(['uniq_node'], $diff->getDropIndexes()['nodes'] ?? null);
+        self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
+    #[Test]
+    public function every_parent_key_a_sqlite_column_points_at_is_seen(): void
+    {
+        $adapter = new SqliteAdapter('sqlite::memory:');
+        $adapter->execute('CREATE TABLE nodes (id TEXT PRIMARY KEY, title_key TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\')');
+        $adapter->execute('CREATE UNIQUE INDEX uniq_node ON nodes (title_key)');
+        $adapter->execute('CREATE TABLE other (id TEXT PRIMARY KEY, title_key TEXT NOT NULL)');
+        $adapter->execute('CREATE UNIQUE INDEX uniq_other ON other (title_key)');
+        $adapter->execute('CREATE TABLE child (id TEXT PRIMARY KEY, ref TEXT REFERENCES other(title_key) REFERENCES nodes(title_key))');
+
+        $diff = (new SqliteSchemaComparator($adapter))->compare(['nodes' => self::widenedNodes()]);
+
+        self::assertSame(['uniq_node'], $diff->getDropIndexes()['nodes'] ?? null);
+        self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'), 'child.ref points at nodes.title_key too');
+    }
+
+    #[Test]
+    public function sync_plans_a_widened_key_as_safe_and_any_other_recreation_as_destructive(): void
+    {
+        $widened = self::compare(
+            new IndexDefinition(['tenant_id', 'owner_id', 'title_key'], true, 'uniq_node'),
+            new DbIndexState('uniq_node', ['tenant_id', 'title_key'], true),
+        );
+        $narrowed = self::compare(
+            new IndexDefinition(['tenant_id'], true, 'uniq_node'),
+            new DbIndexState('uniq_node', ['tenant_id', 'title_key'], true),
+        );
+
+        $mysql = new SyncEngine(self::mysql());
+        // One combined ALTER on MySQL: drop and re-add in one statement.
+        self::assertSame(
+            [['DropIndex', false, 'ALTER TABLE `nodes` DROP INDEX `uniq_node`, ADD UNIQUE INDEX `uniq_node` (`tenant_id`, `owner_id`, `title_key`)']],
+            self::operations($mysql->buildPlan($widened)->getOperations()),
+        );
+        self::assertSame(
+            [['DropIndex', true, 'ALTER TABLE `nodes` DROP INDEX `uniq_node`, ADD UNIQUE INDEX `uniq_node` (`tenant_id`)']],
+            self::operations($mysql->buildPlan($narrowed)->getOperations()),
+        );
+
+        // SQLite: DROP, then CREATE.
+        $sqlite = new SyncEngine(new SingleConnectionAdapter(new \PDO('sqlite::memory:'), '3.40'));
+        self::assertSame(
+            [
+                ['DropIndex', false, 'DROP INDEX "uniq_node"'],
+                ['AddIndex', false, 'CREATE UNIQUE INDEX "uniq_node" ON "nodes" ("tenant_id", "owner_id", "title_key")'],
+            ],
+            self::operations($sqlite->buildPlan($widened)->getOperations()),
+        );
+        self::assertSame(
+            [
+                ['DropIndex', true, 'DROP INDEX "uniq_node"'],
+                ['AddIndex', false, 'CREATE UNIQUE INDEX "uniq_node" ON "nodes" ("tenant_id")'],
+            ],
+            self::operations($sqlite->buildPlan($narrowed)->getOperations()),
+        );
+    }
+
+    private static function compare(IndexDefinition $code, DbIndexState $db): SchemaDiff
+    {
+        $diff = new SchemaDiff();
+        (new FkAwareComparatorStub([]))->runCompareIndexes('nodes', [$code], [$db], $diff);
+
+        return $diff;
+    }
+
+    /**
+     * @param iterable<\Semitexa\Orm\Domain\Model\DdlOperation> $operations
+     * @return list<array{0: string, 1: bool, 2: string}> type, destructive, SQL — in plan order
+     */
+    private static function operations(iterable $operations): array
+    {
+        $out = [];
+        foreach ($operations as $operation) {
+            $out[] = [$operation->type->name, $operation->isDestructive, $operation->sql];
+        }
+
+        return $out;
+    }
+
+    /** An adapter that does not name its dialect: sync plans MySQL for it. */
+    private static function mysql(): DatabaseAdapterInterface
+    {
+        return new class implements DatabaseAdapterInterface {
+            public function supports(ServerCapability $capability): bool
+            {
+                return true;
+            }
+
+            public function getServerVersion(): string
+            {
+                return '8.0.36';
+            }
+
+            public function execute(string $sql, array $params = []): QueryResult
+            {
+                throw new \LogicException('planning only');
+            }
+
+            public function query(string $sql): QueryResult
+            {
+                throw new \LogicException('planning only');
+            }
+
+            public function lastInsertId(): string
+            {
+                return '';
+            }
+        };
+    }
+
+    private static function widenedNodes(): TableDefinition
+    {
+        $nodes = new TableDefinition('nodes');
+        $nodes->addColumn(new ColumnDefinition(name: 'id', type: SqliteType::Varchar, phpType: 'string', isPrimaryKey: true, pkStrategy: 'manual'));
+        $nodes->addColumn(new ColumnDefinition(name: 'title_key', type: SqliteType::Varchar, phpType: 'string'));
+        $nodes->addColumn(new ColumnDefinition(name: 'owner_id', type: SqliteType::Varchar, phpType: 'string'));
+        $nodes->addIndex(new IndexDefinition(['title_key', 'owner_id'], true, 'uniq_node'));
+
+        return $nodes;
+    }
+}

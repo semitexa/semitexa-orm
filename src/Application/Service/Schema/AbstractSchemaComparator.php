@@ -46,6 +46,28 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
      * @var array<string, bool>
      */
     protected array $fkIndexNames = [];
+
+    /**
+     * "table.column" of every column a foreign key in the database points at.
+     * A unique index holding one may be the parent key of a constraint this
+     * ORM did not declare (it only references primary keys): SQLite wants a
+     * parent key of exactly the referenced columns and MySQL an index led by
+     * them, so widening that index is not planned as safe (CodeRabbit, orm#153).
+     * Each comparator fills it from every foreign-key row it reads, before
+     * those rows are folded into one per constraint, through
+     * {@see noteReferenced()}. Lowercase: SQLite matches identifiers without
+     * case (REFERENCES NODES(TITLE_KEY) names nodes.title_key), MySQL column
+     * names too, and a match too many only keeps a widening destructive.
+     *
+     * @var array<string, true>
+     */
+    protected array $referencedColumns = [];
+
+    protected function noteReferenced(string $table, string $column): void
+    {
+        $this->referencedColumns[strtolower($table . '.' . $column)] = true;
+    }
+
     protected function compareTable(TableDefinition $code, DbTableState $db, SchemaDiff $diff): void
     {
         $tableName = $code->name;
@@ -114,9 +136,22 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 if ($idx->columns !== $dbIdx->columns || $idx->unique !== $dbIdx->unique) {
                     $diff->addDropIndex($tableName, $codeName);
                     $diff->addAddIndex($tableName, $idx, $codeName);
+                    // Not when a foreign key of this table rests on the index: MySQL wants
+                    // one led by the key's columns, and refuses the drop (1553) otherwise.
+                    if (
+                        $idx->unique && $dbIdx->unique
+                        && array_diff($dbIdx->columns, $idx->columns) === []
+                        && array_diff($idx->columns, $dbIdx->columns) !== [] // gains a column: a reorder alone is not this
+                        && !$this->anyReferenced($tableName, $dbIdx->columns)
+                        && !isset($this->fkIndexNames[$tableName . '.' . $codeName])
+                    ) {
+                        $diff->markUniqueIndexWidened($tableName, $codeName);
+                    }
                 }
-            } elseif (isset($dbByStructure[$structKey])) {
-                // Same structure exists under a different name — rename (drop old + add new)
+            } elseif (isset($dbByStructure[$structKey]) && !isset($codeIndexMap[$dbByStructure[$structKey]])) {
+                // Same structure exists under a different name — rename (drop old + add new).
+                // Not a db index a code index of its own name claims: that one is
+                // compared by name, and taking it here dropped it twice.
                 $dbName = $dbByStructure[$structKey];
                 $matchedDbNames[$dbName] = true;
                 if ($dbName !== $codeName) {
@@ -184,5 +219,17 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
             is_int($value), is_float($value) => (string) $value,
             default => throw new \UnexpectedValueException(sprintf('The schema catalog returned %s for %s, not text.', get_debug_type($value), $column)),
         };
+    }
+
+    /** @param array<string> $columns */
+    private function anyReferenced(string $tableName, array $columns): bool
+    {
+        foreach ($columns as $column) {
+            if (isset($this->referencedColumns[strtolower($tableName . '.' . $column)])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

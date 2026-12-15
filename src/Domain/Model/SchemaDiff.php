@@ -27,6 +27,9 @@ class SchemaDiff
     /** @var array<string, string[]> Table name → index names to drop */
     private array $dropIndexes = [];
 
+    /** @var array<string, true> "table.index" of unique indexes recreated with a superset of their columns */
+    private array $widenedUniqueIndexes = [];
+
     /** @var ForeignKeyDefinition[] FK constraints to add */
     private array $addForeignKeys = [];
 
@@ -83,6 +86,22 @@ class SchemaDiff
     public function addDropIndex(string $tableName, string $indexName): void
     {
         $this->dropIndexes[$tableName][] = $indexName;
+    }
+
+    /**
+     * The unique index $indexName is recreated under its name with every column
+     * it had and more: no row can violate the wider key that kept the narrower
+     * one, and an index holds no data, so the drop and re-add lose nothing and
+     * cannot fail. Sync plans it as a safe operation.
+     */
+    public function markUniqueIndexWidened(string $tableName, string $indexName): void
+    {
+        $this->widenedUniqueIndexes[$tableName . '.' . $indexName] = true;
+    }
+
+    public function isUniqueIndexWidened(string $tableName, string $indexName): bool
+    {
+        return isset($this->widenedUniqueIndexes[$tableName . '.' . $indexName]);
     }
 
     public function addForeignKey(ForeignKeyDefinition $fk): void
