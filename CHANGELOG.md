@@ -5,6 +5,11 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Added
+- A machine caller that acts as one account (its principal implements core's `ActsForAccountInterface`, as a personal access token does) now reads and writes that account's `#[OwnerScoped]` rows. The owner is the account's id, never the credential's, and the caller stays a service with no session. A machine caller that acts as nobody is still nobody's account. `AmbientOwner::bindAccount()` binds an owner by account id.
+
 ## 2026.12.16.0831 — 2026-12-16
 
 ### Changed

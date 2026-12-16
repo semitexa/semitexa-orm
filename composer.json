@@ -1,6 +1,6 @@
 {
     "name": "semitexa/orm",
-    "description": "Semitexa ORM \u2014 attribute-driven schema, connection pooling, MySQL adapter",
+    "description": "Semitexa ORM — attribute-driven schema, connection pooling, MySQL adapter",
     "type": "semitexa-module",
     "license": "MIT",
     "authors": [
@@ -38,7 +38,7 @@
     "extra": {
         "semitexa": {
             "floors": {
-                "semitexa/core": "2026.11.04.1744"
+                "semitexa/core": "next"
             }
         }
     }

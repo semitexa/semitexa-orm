@@ -33,6 +33,24 @@ final class AmbientOwner
 
     public static function bind(?AuthContextInterface $auth): void
     {
+        self::register();
+        CoroutineLocal::set(self::KEY, $auth);
+    }
+
+    /**
+     * The owner by account id, for a caller that is not a person but acts as
+     * one account ({@see \Semitexa\Core\Auth\ActsForAccountInterface}): a
+     * personal access token's rows are its account's, never its own id's.
+     * Null or blank binds nobody.
+     */
+    public static function bindAccount(?string $accountId): void
+    {
+        self::register();
+        CoroutineLocal::set(self::KEY, $accountId === null || trim($accountId) === '' ? null : $accountId);
+    }
+
+    private static function register(): void
+    {
         if (!self::$registered) {
             CarriedContext::carry(self::KEY);
             PerRequestStateRegistry::register(self::REGISTRY_NAME, static function (): void {
@@ -40,7 +58,6 @@ final class AmbientOwner
             });
             self::$registered = true;
         }
-        CoroutineLocal::set(self::KEY, $auth);
     }
 
     public static function clear(): void
@@ -52,6 +69,9 @@ final class AmbientOwner
     public static function accountId(): ?string
     {
         $auth = CoroutineLocal::get(self::KEY);
+        if (is_string($auth)) {
+            return $auth;
+        }
         if (!$auth instanceof AuthContextInterface || $auth->isGuest()) {
             return null;
         }
