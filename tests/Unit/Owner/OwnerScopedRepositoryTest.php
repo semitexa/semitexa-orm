@@ -12,6 +12,8 @@ use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\Exception\OwnerScopeMissingException;
 use Semitexa\Orm\Exception\TenantScopeViolationException;
 use Semitexa\Orm\OrmManager;
+use Semitexa\Core\Auth\ActsForAccountInterface;
+use Semitexa\Core\Auth\AuthenticatableInterface;
 use Semitexa\Core\Auth\AuthResult;
 use Semitexa\Core\Lifecycle\CarriedContext;
 use Semitexa\Core\Lifecycle\PerRequestStateRegistry;
@@ -248,6 +250,58 @@ class OwnerScopedRepositoryTest extends TestCase
         } finally {
             AmbientOwner::clear();
         }
+    }
+
+    /**
+     * A machine caller that acts as one account (a personal access token) reads that
+     * account's rows: by the account's id, never the credential's, and still as a service.
+     */
+    #[Test]
+    public function a_machine_caller_acting_as_an_account_sees_that_account_s_rows(): void
+    {
+        $listener = new BindAmbientOwnerListener();
+        $context = (new \ReflectionClass(RequestPipelineContext::class))->newInstanceWithoutConstructor();
+        $context->authResult = AuthResult::successAsService(self::token('cred-42', 'bob'));
+
+        try {
+            $listener->handle($context);
+            self::assertSame('bob', AmbientOwner::accountId());
+            self::assertSame(['b1'], $this->ids($this->notes->findBy([])));
+
+            // One that acts as nobody is nobody's account, as before.
+            $context->authResult = AuthResult::successAsService(self::token('cred-43', null));
+            $listener->handle($context);
+            self::assertNull(AmbientOwner::accountId());
+        } finally {
+            AmbientOwner::clear();
+        }
+    }
+
+    private static function token(string $id, ?string $account): AuthenticatableInterface
+    {
+        return new class ($id, $account) implements AuthenticatableInterface, ActsForAccountInterface {
+            public function __construct(private string $id, private ?string $account) {}
+
+            public function getId(): string
+            {
+                return $this->id;
+            }
+
+            public function getAuthIdentifierName(): string
+            {
+                return 'id';
+            }
+
+            public function getAuthIdentifier(): mixed
+            {
+                return $this->id;
+            }
+
+            public function actingAccountId(): ?string
+            {
+                return $this->account;
+            }
+        };
     }
 
     #[Test]

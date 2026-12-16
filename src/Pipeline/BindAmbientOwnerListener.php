@@ -6,6 +6,7 @@ namespace Semitexa\Orm\Pipeline;
 
 use Semitexa\Core\Attribute\AsPipelineListener;
 use Semitexa\Core\Attribute\InjectAsMutable;
+use Semitexa\Core\Auth\ActsForAccountInterface;
 use Semitexa\Core\Auth\AuthContextInterface;
 use Semitexa\Core\Auth\AuthSubjectType;
 use Semitexa\Core\Pipeline\AuthCheck;
@@ -31,7 +32,10 @@ final class BindAmbientOwnerListener implements PipelineListenerInterface
         // read or write a stranger's rows. It names the owner with forOwner().
         $result = $context->authResult;
         if ($result !== null && $result->success && $result->subjectType === AuthSubjectType::Service) {
-            AmbientOwner::bind(null);
+            // Unless it acts as one account (a personal access token): then that account, by id.
+            // It stays a service, with no session; its credential id is never the owner.
+            $principal = $result->user;
+            AmbientOwner::bindAccount($principal instanceof ActsForAccountInterface ? $principal->actingAccountId() : null);
 
             return;
         }
