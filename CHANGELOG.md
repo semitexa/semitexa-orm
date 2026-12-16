@@ -5,7 +5,7 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.16.0831 — 2026-12-16
 
 ### Changed
 - `orm:sync` and `bin/semitexa update` now apply one index change without `--allow-destructive`: a unique index recreated under the same name with every column it had plus more, such as a key that gains `owner_id`. Every row that was unique under the narrower key stays unique under the wider one, so this loses no data and cannot fail. A key that a foreign key points at stays destructive: a wider index no longer serves as its parent key. Every other index change is still planned as destructive.
