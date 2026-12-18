@@ -42,7 +42,11 @@ final class PreviewDatabaseGate
 
     private float $stateStartedAt = -INF;
 
-    private float $nextCheckAt = 0.0;
+    /** When the latest check started: the next one waits RECHECK_SECONDS from it. */
+    private float $lastStartedAt = -INF;
+
+    /** Until when the held answer, a failure, keeps the database from being asked; -INF for any other answer. */
+    private float $cooldownUntil = -INF;
 
     /** @param (\Closure(): float)|null $clock seconds; a monotonic clock by default */
     public function __construct(private readonly ?\Closure $clock = null)
@@ -56,9 +60,9 @@ final class PreviewDatabaseGate
     public function state(\Closure $isMarked): string
     {
         $started = $this->now();
-        if ($started >= $this->nextCheckAt) {
+        if ($started >= max($this->lastStartedAt + self::RECHECK_SECONDS, $this->cooldownUntil)) {
             // Set before asking: requests arriving meanwhile take the held answer, not a check each.
-            $this->nextCheckAt = $started + self::RECHECK_SECONDS;
+            $this->lastStartedAt = $started;
             $failed = false;
             try {
                 $answer = $isMarked() ? self::SERVED : self::UNBUILT;
@@ -66,16 +70,14 @@ final class PreviewDatabaseGate
                 $answer = self::UNREADABLE;
                 $failed = true;
             }
-            // Only a check that started later replaces the held answer, and only that one moves
-            // the next check past its failure (review, orm#156).
+            // Only a check that started later replaces the held answer. The failure cooldown
+            // belongs to that answer: a newer success clears an older failure's (review, orm#156).
             if ($started >= $this->stateStartedAt) {
                 $this->state = $answer;
                 $this->stateStartedAt = $started;
-                if ($failed) {
-                    // Its own cooldown, not the refresh interval: a failing database is not asked
-                    // twice as often because positive answers are refreshed fast (review, orm#156).
-                    $this->nextCheckAt = max($this->nextCheckAt, $this->now() + self::UNREADABLE_FOR_SECONDS);
-                }
+                // Its own cooldown, not the refresh interval: a failing database is not asked
+                // twice as often because positive answers are refreshed fast (review, orm#156).
+                $this->cooldownUntil = $failed ? $this->now() + self::UNREADABLE_FOR_SECONDS : -INF;
             }
         }
         // Every request, the completing one too, gets the held answer: a newer refusal wins over

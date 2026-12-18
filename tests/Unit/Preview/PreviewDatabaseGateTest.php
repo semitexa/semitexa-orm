@@ -124,6 +124,42 @@ final class PreviewDatabaseGateTest extends TestCase
         self::assertSame(5.0, PreviewDatabaseGate::SERVED_FOR_SECONDS, 'a withdrawn mark is honoured within five seconds');
     }
 
+    /** Review, orm#156: a newer check's success clears the cooldown an older one's failure set. */
+    #[Test]
+    public function a_newer_success_clears_an_older_failures_cooldown(): void
+    {
+        $gate = $this->gate();
+        // Two checks in flight at once, as two coroutines of one worker: each waits inside its query.
+        $older = new \Fiber(fn (): string => $gate->state(static function (): bool {
+            \Fiber::suspend();
+
+            throw new \RuntimeException('timeout');
+        }));
+        $newer = new \Fiber(fn (): string => $gate->state(static function (): bool {
+            \Fiber::suspend();
+
+            return true;
+        }));
+        $older->start();                                   // 100: the older check starts
+        $this->now += PreviewDatabaseGate::RECHECK_SECONDS;
+        $newer->start();                                   // 102.5: a newer one starts
+        $this->now += 1.5;
+        $older->resume();                                  // 104: the older fails
+        $this->now += 0.5;
+        $newer->resume();                                  // 104.5: the newer finds the mark
+        self::assertSame(PreviewDatabaseGate::SERVED, $newer->getReturn());
+
+        $this->now += 3.0;                                 // 107.5: the newer answer's refresh is due
+        $asked = new \ArrayObject();
+        $state = $gate->state(static function () use ($asked): bool {
+            $asked->append(true);
+
+            return true;
+        });
+        self::assertSame(1, $asked->count(), 'asked on time, not held by the older failure until 109');
+        self::assertSame(PreviewDatabaseGate::SERVED, $state);
+    }
+
     /** Review, orm#156: an older check's failure does not move the next check of a newer answer. */
     #[Test]
     public function an_older_failure_does_not_postpone_the_next_check(): void
