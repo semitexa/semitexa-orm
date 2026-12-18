@@ -37,17 +37,18 @@ class SeedRunner
                 continue;
             }
 
-            $defaults = $className::defaults();
-
-            if ($defaults === []) {
+            $ref = new \ReflectionClass($className);
+            // Its table lives on another connection, which this adapter does not reach: seeded
+            // here it failed on a missing table, and its defaults() is not even asked (review,
+            // orm#155).
+            $connection = $ref->getAttributes(Connection::class);
+            if (($connection !== [] ? $connection[0]->newInstance()->name : 'default') !== $this->connection) {
                 continue;
             }
 
-            $ref = new \ReflectionClass($className);
-            // Its table lives on another connection, which this adapter does not reach: seeded
-            // here it failed on a missing table (review, orm#155).
-            $connection = $ref->getAttributes(Connection::class);
-            if (($connection !== [] ? $connection[0]->newInstance()->name : 'default') !== $this->connection) {
+            $defaults = $className::defaults();
+
+            if ($defaults === []) {
                 continue;
             }
             $fromTableAttrs = $ref->getAttributes(FromTable::class);

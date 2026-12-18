@@ -76,6 +76,7 @@ final readonly class SeedConnAnalyticsModel
     /** @return list<self> */
     public static function defaults(): array
     {
-        return [new self('a1')];
+        // Another connection's defaults are not even asked for (review, orm#155).
+        throw new \LogicException('defaults() of another connection was called');
     }
 }
