@@ -1,0 +1,190 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Orm\Tests\Unit\Preview;
+
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Application\Console\Command\PreviewDatabaseCommand;
+use Semitexa\Orm\Application\Service\Connection\ConnectionRegistry;
+use Semitexa\Orm\Application\Service\Preview\PreviewDatabase;
+use Semitexa\Orm\Application\Service\Sync\SchemaReset;
+use Semitexa\Orm\Attribute\SelfManagedTable;
+use Semitexa\Orm\Domain\Model\ConnectionConfig;
+use Semitexa\Orm\OrmManager;
+use Symfony\Component\Console\Application;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
+use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\Tester\CommandTester;
+
+/** A preview's database is built from the schema and the seeds, never on a database it did not build (tk-preview-seed-only-database). */
+final class PreviewDatabaseCommandTest extends TestCase
+{
+    private string|false $appEnv;
+
+    private string $file;
+
+    /** @var \ArrayObject<int, string> the steps the build ran, in order */
+    private \ArrayObject $ran;
+
+    protected function setUp(): void
+    {
+        $this->appEnv = getenv('APP_ENV');
+        $this->ran = new \ArrayObject();
+        $this->file = sys_get_temp_dir() . '/semitexa-preview-' . bin2hex(random_bytes(4)) . '.sqlite';
+    }
+
+    protected function tearDown(): void
+    {
+        putenv($this->appEnv === false ? 'APP_ENV' : 'APP_ENV=' . $this->appEnv);
+        @unlink($this->file);
+    }
+
+    #[Test]
+    public function it_runs_with_app_env_preview_alone_before_touching_a_connection(): void
+    {
+        foreach (['dev', 'prod', 'test', ''] as $env) {
+            putenv('APP_ENV=' . $env);
+            // No connection registry is injected: reaching one would throw.
+            $tester = new CommandTester(new PreviewDatabaseCommand());
+
+            self::assertSame(Command::FAILURE, $tester->execute([]), $env);
+            self::assertStringContainsString('runs only with APP_ENV preview', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()), $env);
+        }
+    }
+
+    #[Test]
+    public function a_database_it_did_not_build_is_refused_and_left_as_it_was(): void
+    {
+        putenv('APP_ENV=preview');
+        $this->orm()->getAdapter()->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY, client TEXT)');
+        $this->orm()->getAdapter()->execute("INSERT INTO orders (client) VALUES ('a real client')");
+
+        $tester = $this->tester();
+
+        self::assertSame(Command::FAILURE, $tester->execute([]));
+        self::assertStringContainsString('was not built by preview:database', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
+        self::assertSame([], $this->ran->getArrayCopy(), 'neither sync nor seed ran');
+        self::assertSame(['orders'], $this->tables(), 'nothing was dropped');
+    }
+
+    #[Test]
+    public function an_empty_database_is_synced_seeded_and_marked_then_rebuilt_on_the_next_run(): void
+    {
+        putenv('APP_ENV=preview');
+
+        self::assertSame(Command::SUCCESS, $this->tester()->execute([]));
+        self::assertSame(['orm:sync', 'orm:seed'], $this->ran->getArrayCopy());
+        self::assertSame([PreviewDatabase::MARKER_TABLE], $this->tables());
+
+        // Its own database again: left over rows go, and it is built afresh.
+        $this->orm()->getAdapter()->execute('CREATE TABLE drafts (id INTEGER PRIMARY KEY)');
+        $this->ran->exchangeArray([]);
+        self::assertSame(Command::SUCCESS, $this->tester()->execute([]));
+        self::assertSame(['orm:sync', 'orm:seed'], $this->ran->getArrayCopy());
+        self::assertSame([PreviewDatabase::MARKER_TABLE], $this->tables(), 'the leftover table was dropped');
+    }
+
+    #[Test]
+    public function a_build_that_fails_half_way_is_not_marked(): void
+    {
+        putenv('APP_ENV=preview');
+
+        self::assertSame(Command::FAILURE, $this->tester(seedFails: true)->execute([]));
+        self::assertSame(['orm:sync', 'orm:seed'], $this->ran->getArrayCopy());
+        // The stub steps create no table: what is left is exactly what the build made, no mark.
+        $this->orm()->getAdapter()->execute('CREATE TABLE half_built (id INTEGER PRIMARY KEY)');
+        self::assertSame(['half_built'], $this->tables());
+        self::assertSame(Command::FAILURE, $this->tester()->execute([]), 'and the next run refuses it');
+    }
+
+    /** Review, orm#155: a mark whose row never landed is no mark. */
+    #[Test]
+    public function a_mark_table_without_its_row_is_refused(): void
+    {
+        putenv('APP_ENV=preview');
+        $this->orm()->getAdapter()->execute('CREATE TABLE ' . PreviewDatabase::MARKER_TABLE . ' (built_at VARCHAR(32) NOT NULL)');
+        $this->orm()->getAdapter()->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
+
+        self::assertSame(Command::FAILURE, $this->tester()->execute([]));
+        self::assertSame([], $this->ran->getArrayCopy());
+        self::assertSame(['orders', PreviewDatabase::MARKER_TABLE], $this->tables());
+    }
+
+    /** Review, orm#155: an in-memory database is a new one per connection; checked is not built. */
+    #[Test]
+    public function an_in_memory_database_is_refused(): void
+    {
+        putenv('APP_ENV=preview');
+        $this->orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true));
+
+        $tester = $this->tester();
+        self::assertSame(Command::FAILURE, $tester->execute([]));
+        self::assertStringContainsString('in-memory SQLite', $tester->getDisplay());
+        self::assertSame([], $this->ran->getArrayCopy());
+    }
+
+    /** Review, orm#155: sync leaves the mark alone, as it does every self-managed table. */
+    #[Test]
+    public function the_mark_is_a_self_managed_table(): void
+    {
+        $declared = array_map(
+            static fn (\ReflectionAttribute $attribute): string => $attribute->newInstance()->table,
+            (new \ReflectionClass(PreviewDatabase::class))->getAttributes(SelfManagedTable::class),
+        );
+
+        self::assertSame([PreviewDatabase::MARKER_TABLE], $declared);
+    }
+
+    private function tester(bool $seedFails = false): CommandTester
+    {
+        $registry = new ConnectionRegistry();
+        $registry->register('default', $this->orm());
+        $command = new PreviewDatabaseCommand();
+        (new \ReflectionProperty(PreviewDatabaseCommand::class, 'connections'))->setValue($command, $registry);
+
+        $application = new Application();
+        $application->setAutoExit(false);
+        $application->add($command);
+        foreach (['orm:sync' => false, 'orm:seed' => $seedFails] as $name => $fails) {
+            $application->add($this->step($name, $fails));
+        }
+
+        return new CommandTester($command);
+    }
+
+    private function step(string $name, bool $fails): Command
+    {
+        return new class ($name, $fails, $this->ran) extends Command {
+            /** @param \ArrayObject<int, string> $ran */
+            public function __construct(string $name, private readonly bool $fails, private readonly \ArrayObject $ran)
+            {
+                parent::__construct($name);
+                $this->addOption('connection', null, InputOption::VALUE_REQUIRED);
+            }
+
+            protected function execute(InputInterface $input, OutputInterface $output): int
+            {
+                $this->ran->append((string) $this->getName());
+
+                return $this->fails ? Command::FAILURE : Command::SUCCESS;
+            }
+        };
+    }
+
+    private ?OrmManager $orm = null;
+
+    private function orm(): OrmManager
+    {
+        return $this->orm ??= new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqlitePath: $this->file));
+    }
+
+    /** @return list<string> */
+    private function tables(): array
+    {
+        return (new SchemaReset($this->orm()->getAdapter(), 'sqlite', $this->orm()->getDatabaseName()))->tables();
+    }
+}

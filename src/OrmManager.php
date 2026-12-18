@@ -292,7 +292,7 @@ class OrmManager
     public function getSeedRunner(): SeedRunner
     {
         if ($this->seedRunner === null) {
-            $this->seedRunner = new SeedRunner($this->getAdapter(), $this->classDiscovery);
+            $this->seedRunner = new SeedRunner($this->getAdapter(), $this->classDiscovery, $this->connectionName);
         }
 
         return $this->seedRunner;
