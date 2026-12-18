@@ -74,9 +74,74 @@ final class PreviewDatabaseGateTest extends TestCase
             return false;
         };
 
-        self::assertSame(PreviewDatabaseGate::UNBUILT, $gate->state($outer), 'its own request still gets its own answer');
+        self::assertSame(PreviewDatabaseGate::SERVED, $gate->state($outer), 'its own request takes the newer answer too');
         self::assertSame(PreviewDatabaseGate::SERVED, $inner);
         self::assertSame(PreviewDatabaseGate::SERVED, $gate->state(static fn (): bool => false), 'the newer answer is held');
+    }
+
+    /** Review, orm#156: an older positive read finishing after a newer refusal does not admit its request. */
+    #[Test]
+    public function an_older_positive_read_does_not_admit_past_a_newer_refusal(): void
+    {
+        $gate = $this->gate();
+        $outer = function () use ($gate): bool {
+            $this->now += PreviewDatabaseGate::RECHECK_SECONDS;
+            $gate->state(static fn (): bool => false); // the mark was withdrawn meanwhile
+
+            return true; // read before the withdrawal
+        };
+
+        self::assertSame(PreviewDatabaseGate::UNBUILT, $gate->state($outer));
+    }
+
+    /** Review, orm#156: a positive answer is not stretched by refreshes that are slow to land. */
+    #[Test]
+    public function a_positive_answer_expires_while_its_refresh_is_pending(): void
+    {
+        $gate = $this->gate();
+        self::assertSame(PreviewDatabaseGate::SERVED, $gate->state(static fn (): bool => true)); // read at 100
+        $meanwhile = [];
+        $hanging = function () use ($gate, &$meanwhile): bool {
+            $this->now += 0.5; // both refreshes still pending, the answer read at 100 is past its bound
+            $meanwhile[] = $gate->state(static fn (): bool => true);
+
+            return true;
+        };
+        $this->now += PreviewDatabaseGate::RECHECK_SECONDS; // 105: a refresh starts and hangs
+        $first = function () use ($gate, $hanging, &$meanwhile): bool {
+            $meanwhile[] = $gate->state(static fn (): bool => true); // within the bound: served
+            $this->now += PreviewDatabaseGate::RECHECK_SECONDS; // 110: the next refresh starts, hangs too
+            $gate->state($hanging);
+
+            return true;
+        };
+        $gate->state($first);
+
+        self::assertSame([PreviewDatabaseGate::SERVED, PreviewDatabaseGate::CHECKING], $meanwhile);
+    }
+
+    /** Review, orm#156: an older check's failure does not move the next check of a newer answer. */
+    #[Test]
+    public function an_older_failure_does_not_postpone_the_next_check(): void
+    {
+        $gate = $this->gate();
+        $asked = new \ArrayObject();
+        $older = function () use ($gate): bool {
+            $this->now += PreviewDatabaseGate::RECHECK_SECONDS; // 105: a newer check runs
+            $gate->state(static fn (): bool => true);
+            $this->now += 4.0; // 109: the older one fails
+
+            throw new \RuntimeException('timeout');
+        };
+        $gate->state($older);
+
+        $this->now += 1.1; // 110.1: the newer answer's interval is over
+        $gate->state(static function () use ($asked): bool {
+            $asked->append(true);
+
+            return false;
+        });
+        self::assertSame(1, $asked->count(), 'checked again on time');
     }
 
     #[Test]

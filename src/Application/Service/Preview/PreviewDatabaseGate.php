@@ -6,18 +6,25 @@ namespace Semitexa\Orm\Application\Service\Preview;
 
 /**
  * Whether a preview may serve from its database, asked at most every RECHECK_SECONDS per
- * worker. Every answer is held for that long only, a positive one included: a rebuild withdraws
- * the mark first (preview:database), and a worker that saw it before stops serving within the
- * interval instead of for the rest of its life (review, orm#156). A build that finishes while
- * the server runs is served within the interval too, with no restart.
+ * worker. A positive answer admits for SERVED_FOR_SECONDS from the start of its check and no
+ * longer: a rebuild withdraws the mark first (preview:database), and a worker that saw it stops
+ * serving within that bound instead of for the rest of its life (review, orm#156). A build that
+ * finishes while the server runs is served within RECHECK_SECONDS, with no restart.
  *
- * An answer replaces the held one only when its check started later, so a slow check cannot
- * overwrite a newer one; a check that throws holds UNREADABLE for the interval counted from its
- * failure, and the held answer says why requests are refused meanwhile.
+ * An answer replaces the held one only when its check started later, and every request gets the
+ * held answer, so a slow check cannot overwrite a newer one or admit its own request past it. A
+ * check that throws holds UNREADABLE for the interval counted from its failure, and the held
+ * answer says why requests are refused meanwhile.
  */
 final class PreviewDatabaseGate
 {
     public const RECHECK_SECONDS = 5.0;
+
+    /**
+     * How long a positive answer admits, counted from the start of its check: two intervals, so
+     * the refresh due after one has a whole interval to land before requests are refused.
+     */
+    public const SERVED_FOR_SECONDS = 2 * self::RECHECK_SECONDS;
 
     public const SERVED = 'served';
     public const UNBUILT = 'unbuilt';
@@ -44,23 +51,34 @@ final class PreviewDatabaseGate
     public function state(\Closure $isMarked): string
     {
         $started = $this->now();
-        if ($started < $this->nextCheckAt) {
-            return $this->state;
+        if ($started >= $this->nextCheckAt) {
+            // Set before asking: requests arriving meanwhile take the held answer, not a check each.
+            $this->nextCheckAt = $started + self::RECHECK_SECONDS;
+            $failed = false;
+            try {
+                $answer = $isMarked() ? self::SERVED : self::UNBUILT;
+            } catch (\Throwable) {
+                $answer = self::UNREADABLE;
+                $failed = true;
+            }
+            // Only a check that started later replaces the held answer, and only that one moves
+            // the next check past its failure (review, orm#156).
+            if ($started >= $this->stateStartedAt) {
+                $this->state = $answer;
+                $this->stateStartedAt = $started;
+                if ($failed) {
+                    $this->nextCheckAt = max($this->nextCheckAt, $this->now() + self::RECHECK_SECONDS);
+                }
+            }
         }
-        // Set before asking: requests arriving meanwhile take the held answer, not a check each.
-        $this->nextCheckAt = $started + self::RECHECK_SECONDS;
-        try {
-            $answer = $isMarked() ? self::SERVED : self::UNBUILT;
-        } catch (\Throwable) {
-            $answer = self::UNREADABLE;
-            $this->nextCheckAt = max($this->nextCheckAt, $this->now() + self::RECHECK_SECONDS);
-        }
-        if ($started >= $this->stateStartedAt) {
-            $this->state = $answer;
-            $this->stateStartedAt = $started;
+        // Every request, the completing one too, gets the held answer: a newer refusal wins over
+        // an older positive read. A positive answer admits for SERVED_FOR_SECONDS from the start
+        // of its check, never longer, however slow its refresh (review, orm#156).
+        if ($this->state === self::SERVED && $this->now() - $this->stateStartedAt >= self::SERVED_FOR_SECONDS) {
+            return self::CHECKING;
         }
 
-        return $answer;
+        return $this->state;
     }
 
     private function now(): float
