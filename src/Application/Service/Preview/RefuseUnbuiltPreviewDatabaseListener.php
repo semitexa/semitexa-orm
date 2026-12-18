@@ -40,10 +40,9 @@ final class RefuseUnbuiltPreviewDatabaseListener implements PipelineListenerInte
 
     public function handle(RequestPipelineContext $context): void
     {
-        // A live region re-running a request already admitted.
-        if ($context->reRun) {
-            return;
-        }
+        // A live region's re-run is asked too: it reads the same database, and a rebuild may
+        // have withdrawn the mark since the request was admitted (review, orm#156). The answer
+        // is held per worker, so this adds no query.
         // The same APP_ENV preview:database reads (see there for why not SandboxGuard).
         if (strtolower(trim((string) Environment::getEnvValue('APP_ENV', ''))) !== PreviewDatabaseCommand::PREVIEW) {
             return;

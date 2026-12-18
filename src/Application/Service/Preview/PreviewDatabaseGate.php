@@ -39,7 +39,7 @@ final class PreviewDatabaseGate
 
     private float $nextCheckAt = 0.0;
 
-    /** @param (\Closure(): float)|null $clock seconds; microtime by default */
+    /** @param (\Closure(): float)|null $clock seconds; a monotonic clock by default */
     public function __construct(private readonly ?\Closure $clock = null)
     {
     }
@@ -83,6 +83,8 @@ final class PreviewDatabaseGate
 
     private function now(): float
     {
-        return $this->clock !== null ? ($this->clock)() : microtime(true);
+        // Monotonic: a wall clock stepped back would stretch a positive answer and hold the
+        // next check (review, orm#156).
+        return $this->clock !== null ? ($this->clock)() : hrtime(true) / 1e9;
     }
 }

@@ -57,6 +57,23 @@ final class RefuseUnbuiltPreviewDatabaseListenerTest extends TestCase
         }
     }
 
+    /** Review, orm#156: a live region's re-run reads the same database and is refused too. */
+    #[Test]
+    public function a_live_region_re_run_is_refused_on_an_unbuilt_database(): void
+    {
+        putenv('APP_ENV=preview');
+        $this->orm()->getAdapter()->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
+        $context = $this->context();
+        $context->reRun = true;
+
+        try {
+            $this->listener()->handle($context);
+            self::fail('refused');
+        } catch (ServiceUnavailableException $e) {
+            self::assertSame(RefuseUnbuiltPreviewDatabaseListener::RETRY_AFTER, $e->getRetryAfter());
+        }
+    }
+
     #[Test]
     public function a_preview_on_its_marked_database_is_served(): void
     {
