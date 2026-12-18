@@ -114,6 +114,19 @@ final class PreviewDatabaseCommandTest extends TestCase
         self::assertSame(['orders', PreviewDatabase::MARKER_TABLE], $this->tables());
     }
 
+    /** Review, orm#156: the mark is withdrawn before anything else is dropped; nothing else is touched. */
+    #[Test]
+    public function withdrawing_takes_the_mark_and_nothing_else(): void
+    {
+        PreviewDatabase::mark($this->orm()->getAdapter(), new \DateTimeImmutable());
+        $this->orm()->getAdapter()->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
+
+        PreviewDatabase::withdraw($this->orm()->getAdapter());
+        PreviewDatabase::withdraw($this->orm()->getAdapter());
+
+        self::assertSame(['orders'], $this->tables());
+    }
+
     /** Review, orm#155: an in-memory database is a new one per connection; checked is not built. */
     #[Test]
     public function an_in_memory_database_is_refused(): void

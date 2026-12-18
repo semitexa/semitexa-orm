@@ -80,6 +80,9 @@ final class PreviewDatabaseCommand extends BaseCommand
 
             return Command::FAILURE;
         }
+        // The mark goes first: SchemaReset drops in name order, and a table before it gone with
+        // the mark still readable is a half-reset database a server would serve (review, orm#156).
+        PreviewDatabase::withdraw($orm->getAdapter());
         $dropped = $reset->dropAll();
         $io->text(sprintf('Dropped %d table(s) from %s.', count($dropped), $orm->getDatabaseName()));
         $orm->shutdown();
