@@ -6,6 +6,7 @@ namespace Semitexa\Orm\Application\Service\Sync;
 
 use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Attribute\Connection;
 use Semitexa\Orm\Attribute\FromTable;
 
 class SeedRunner
@@ -13,6 +14,8 @@ class SeedRunner
     public function __construct(
         private readonly DatabaseAdapterInterface $adapter,
         private ?ClassDiscovery $classDiscovery = null,
+        /** The connection $adapter writes to: a resource of another one is not seeded through it. */
+        private readonly string $connection = 'default',
     ) {}
 
     /**
@@ -41,6 +44,12 @@ class SeedRunner
             }
 
             $ref = new \ReflectionClass($className);
+            // Its table lives on another connection, which this adapter does not reach: seeded
+            // here it failed on a missing table (review, orm#155).
+            $connection = $ref->getAttributes(Connection::class);
+            if (($connection !== [] ? $connection[0]->newInstance()->name : 'default') !== $this->connection) {
+                continue;
+            }
             $fromTableAttrs = $ref->getAttributes(FromTable::class);
 
             if ($fromTableAttrs === []) {

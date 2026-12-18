@@ -10,6 +10,7 @@ use Semitexa\Orm\Application\Console\Command\PreviewDatabaseCommand;
 use Semitexa\Orm\Application\Service\Connection\ConnectionRegistry;
 use Semitexa\Orm\Application\Service\Preview\PreviewDatabase;
 use Semitexa\Orm\Application\Service\Sync\SchemaReset;
+use Semitexa\Orm\Attribute\SelfManagedTable;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
 use Symfony\Component\Console\Application;
@@ -98,6 +99,44 @@ final class PreviewDatabaseCommandTest extends TestCase
         $this->orm()->getAdapter()->execute('CREATE TABLE half_built (id INTEGER PRIMARY KEY)');
         self::assertSame(['half_built'], $this->tables());
         self::assertSame(Command::FAILURE, $this->tester()->execute([]), 'and the next run refuses it');
+    }
+
+    /** Review, orm#155: a mark whose row never landed is no mark. */
+    #[Test]
+    public function a_mark_table_without_its_row_is_refused(): void
+    {
+        putenv('APP_ENV=preview');
+        $this->orm()->getAdapter()->execute('CREATE TABLE ' . PreviewDatabase::MARKER_TABLE . ' (built_at VARCHAR(32) NOT NULL)');
+        $this->orm()->getAdapter()->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
+
+        self::assertSame(Command::FAILURE, $this->tester()->execute([]));
+        self::assertSame([], $this->ran->getArrayCopy());
+        self::assertSame(['orders', PreviewDatabase::MARKER_TABLE], $this->tables());
+    }
+
+    /** Review, orm#155: an in-memory database is a new one per connection; checked is not built. */
+    #[Test]
+    public function an_in_memory_database_is_refused(): void
+    {
+        putenv('APP_ENV=preview');
+        $this->orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true));
+
+        $tester = $this->tester();
+        self::assertSame(Command::FAILURE, $tester->execute([]));
+        self::assertStringContainsString('in-memory SQLite', $tester->getDisplay());
+        self::assertSame([], $this->ran->getArrayCopy());
+    }
+
+    /** Review, orm#155: sync leaves the mark alone, as it does every self-managed table. */
+    #[Test]
+    public function the_mark_is_a_self_managed_table(): void
+    {
+        $declared = array_map(
+            static fn (\ReflectionAttribute $attribute): string => $attribute->newInstance()->table,
+            (new \ReflectionClass(PreviewDatabase::class))->getAttributes(SelfManagedTable::class),
+        );
+
+        self::assertSame([PreviewDatabase::MARKER_TABLE], $declared);
     }
 
     private function tester(bool $seedFails = false): CommandTester

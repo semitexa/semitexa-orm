@@ -52,6 +52,13 @@ final class PreviewDatabaseCommand extends BaseCommand
         }
         // orm:seed seeds the default connection, so the preview's database is that one.
         $orm = $this->connections->manager('default');
+        // Every step opens its own connection: an in-memory SQLite is a new, empty database for
+        // each, so what was checked would not be what is built (review, orm#155).
+        if ($orm->getDatabaseName() === ':memory:') {
+            $io->error('preview:database needs a database that outlives a connection; an in-memory SQLite (DB_SQLITE_MEMORY) is a new one for every step.');
+
+            return Command::FAILURE;
+        }
         $collector = $orm->getSchemaCollector();
         $collector->collect();
         if ($collector->getErrors() !== []) {
@@ -63,7 +70,7 @@ final class PreviewDatabaseCommand extends BaseCommand
         }
         $reset = new SchemaReset($orm->getAdapter(), $orm->getDriver(), $orm->getDatabaseName());
         $tables = $reset->tables();
-        if (!PreviewDatabase::mayBuildOn($tables)) {
+        if (!PreviewDatabase::mayBuildOn($orm->getAdapter(), $tables)) {
             $io->error(sprintf(
                 'Database %s holds %d table(s) and was not built by preview:database; it may hold real rows, so a preview never drops or reuses it. Point the preview at an empty database. Nothing was touched.',
                 $orm->getDatabaseName(),
