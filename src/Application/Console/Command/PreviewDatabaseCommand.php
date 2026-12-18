@@ -1,0 +1,97 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Orm\Application\Console\Command;
+
+use Semitexa\Core\Attribute\AsCommand;
+use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Console\BaseCommand;
+use Semitexa\Core\Environment;
+use Semitexa\Orm\Application\Service\Connection\ConnectionRegistry;
+use Semitexa\Orm\Application\Service\Preview\PreviewDatabase;
+use Semitexa\Orm\Application\Service\Sync\SchemaReset;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\Style\SymfonyStyle;
+
+/**
+ * Builds a preview's database from nothing: every table dropped, the schema synced from the
+ * code, the project's seeds run, and the database marked as a preview's. Nothing is copied
+ * from anywhere (operator decision d-20261210-cloud-preview-shape).
+ *
+ * Runs only with APP_ENV preview, and only on an empty database or one it built before: a
+ * database with tables and no mark was made another way and may hold a client's rows, so it
+ * is refused before anything is touched.
+ */
+#[AsCommand(name: 'preview:database', description: "Build a preview's database from the schema and the seeds alone (APP_ENV preview; refuses a database it did not build)")]
+final class PreviewDatabaseCommand extends BaseCommand
+{
+    public const PREVIEW = 'preview';
+
+    #[InjectAsReadonly]
+    protected ConnectionRegistry $connections;
+
+    public function __construct()
+    {
+        parent::__construct('preview:database');
+    }
+
+    protected function execute(InputInterface $input, OutputInterface $output): int
+    {
+        $io = new SymfonyStyle($input, $output);
+        // Read here, not through core's SandboxGuard::inPreview(): the released core this
+        // package floors on predates it, and both read the same APP_ENV.
+        $env = strtolower(trim((string) Environment::getEnvValue('APP_ENV', '')));
+        if ($env !== self::PREVIEW) {
+            $io->error(sprintf('preview:database runs only with APP_ENV preview (this is "%s").', $env));
+
+            return Command::FAILURE;
+        }
+        // orm:seed seeds the default connection, so the preview's database is that one.
+        $orm = $this->connections->manager('default');
+        $collector = $orm->getSchemaCollector();
+        $collector->collect();
+        if ($collector->getErrors() !== []) {
+            $io->error('Schema validation errors; nothing was dropped:');
+            $io->listing($collector->getErrors());
+            $orm->shutdown();
+
+            return Command::FAILURE;
+        }
+        $reset = new SchemaReset($orm->getAdapter(), $orm->getDriver(), $orm->getDatabaseName());
+        $tables = $reset->tables();
+        if (!PreviewDatabase::mayBuildOn($tables)) {
+            $io->error(sprintf(
+                'Database %s holds %d table(s) and was not built by preview:database; it may hold real rows, so a preview never drops or reuses it. Point the preview at an empty database. Nothing was touched.',
+                $orm->getDatabaseName(),
+                count($tables),
+            ));
+            $orm->shutdown();
+
+            return Command::FAILURE;
+        }
+        $dropped = $reset->dropAll();
+        $io->text(sprintf('Dropped %d table(s) from %s.', count($dropped), $orm->getDatabaseName()));
+        $orm->shutdown();
+
+        $application = $this->getApplication() ?? throw new \LogicException('preview:database runs inside the console application');
+        foreach (['orm:sync' => ['--connection' => 'default'], 'orm:seed' => []] as $step => $arguments) {
+            $result = $application->find($step)->run(new ArrayInput($arguments), $output);
+            if ($result !== Command::SUCCESS) {
+                $io->error(sprintf('%s failed; the database is not marked as a preview\'s, so run preview:database again on an empty one.', $step));
+
+                return $result;
+            }
+        }
+
+        // Marked last: a build that stopped half-way leaves tables and no mark, and is refused.
+        PreviewDatabase::mark($orm->getAdapter(), new \DateTimeImmutable());
+        $orm->shutdown();
+        $io->success(sprintf('Preview database %s built from the schema and the seeds.', $orm->getDatabaseName()));
+
+        return Command::SUCCESS;
+    }
+}
