@@ -44,6 +44,16 @@ final class PreviewDatabase
         return $tables === [] || self::isMarked($adapter, $tables);
     }
 
+    /**
+     * Takes the mark away before anything else of the database is touched: a server checking
+     * it meanwhile, or after a build that stopped halfway, sees no mark and serves nothing
+     * (review, orm#156).
+     */
+    public static function withdraw(DatabaseAdapterInterface $adapter): void
+    {
+        $adapter->execute('DROP TABLE IF EXISTS ' . self::MARKER_TABLE);
+    }
+
     public static function mark(DatabaseAdapterInterface $adapter, \DateTimeImmutable $at): void
     {
         // Plain SQL every supported driver takes; the table is no resource model and is declared

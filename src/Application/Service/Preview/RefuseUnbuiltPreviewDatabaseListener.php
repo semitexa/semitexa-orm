@@ -21,6 +21,8 @@ use Semitexa\Orm\Application\Service\Sync\SchemaReset;
  * d-20261210-cloud-preview-shape): any other may hold a client's real rows. Until the mark is
  * there every route answers 503 with a Retry-After, naming the command; the worker keeps
  * running, so the preview serves once the build is done, with no restart and no crash loop.
+ * The answer is asked again every few seconds (PreviewDatabaseGate), so a rebuild, which
+ * withdraws the mark first, stops this worker serving too.
  *
  * First in the pipeline (before authorization at 0), so no listener reads the database first.
  * Outside APP_ENV preview it does nothing and asks nothing.
@@ -47,13 +49,14 @@ final class RefuseUnbuiltPreviewDatabaseListener implements PipelineListenerInte
             return;
         }
         $gate = self::$gate ??= new PreviewDatabaseGate();
-        try {
-            $admitted = $gate->admits($this->isMarked(...), microtime(true));
-        } catch (\Throwable) {
-            throw new ServiceUnavailableException('This preview could not read its database to confirm preview:database built it.', self::RETRY_AFTER);
-        }
-        if (!$admitted) {
-            throw new ServiceUnavailableException("This preview's database was not built by preview:database; run bin/semitexa preview:database and it is served within seconds.", self::RETRY_AFTER);
+        $message = match ($gate->state($this->isMarked(...))) {
+            PreviewDatabaseGate::SERVED => null,
+            PreviewDatabaseGate::UNREADABLE => 'This preview could not read its database to confirm preview:database built it.',
+            PreviewDatabaseGate::CHECKING => 'This preview is checking its database; try again in a moment.',
+            PreviewDatabaseGate::UNBUILT => "This preview's database was not built by preview:database; run bin/semitexa preview:database and it is served within seconds.",
+        };
+        if ($message !== null) {
+            throw new ServiceUnavailableException($message, self::RETRY_AFTER);
         }
     }
 
