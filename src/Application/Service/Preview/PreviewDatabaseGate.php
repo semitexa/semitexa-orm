@@ -18,11 +18,13 @@ namespace Semitexa\Orm\Application\Service\Preview;
  */
 final class PreviewDatabaseGate
 {
-    public const RECHECK_SECONDS = 5.0;
+    /** Half the served bound, so a refresh lands before a positive answer runs out (review, orm#156). */
+    public const RECHECK_SECONDS = 2.5;
 
     /**
-     * How long a positive answer admits, counted from the start of its check: two intervals, so
-     * the refresh due after one has a whole interval to land before requests are refused.
+     * How long a positive answer admits, counted from the start of its check: five seconds, the
+     * bound a withdrawn mark is honoured within; two intervals, so the refresh due after one has
+     * a whole interval to land before requests are refused.
      */
     public const SERVED_FOR_SECONDS = 2 * self::RECHECK_SECONDS;
 

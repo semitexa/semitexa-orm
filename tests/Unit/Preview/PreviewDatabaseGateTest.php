@@ -118,6 +118,7 @@ final class PreviewDatabaseGateTest extends TestCase
         $gate->state($first);
 
         self::assertSame([PreviewDatabaseGate::SERVED, PreviewDatabaseGate::CHECKING], $meanwhile);
+        self::assertSame(5.0, PreviewDatabaseGate::SERVED_FOR_SECONDS, 'a withdrawn mark is honoured within five seconds');
     }
 
     /** Review, orm#156: an older check's failure does not move the next check of a newer answer. */
