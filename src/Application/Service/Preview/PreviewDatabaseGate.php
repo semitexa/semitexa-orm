@@ -28,6 +28,9 @@ final class PreviewDatabaseGate
      */
     public const SERVED_FOR_SECONDS = 2 * self::RECHECK_SECONDS;
 
+    /** How long a failed check is held before the database is asked again, counted from the failure. */
+    public const UNREADABLE_FOR_SECONDS = 5.0;
+
     public const SERVED = 'served';
     public const UNBUILT = 'unbuilt';
     public const UNREADABLE = 'unreadable';
@@ -69,7 +72,9 @@ final class PreviewDatabaseGate
                 $this->state = $answer;
                 $this->stateStartedAt = $started;
                 if ($failed) {
-                    $this->nextCheckAt = max($this->nextCheckAt, $this->now() + self::RECHECK_SECONDS);
+                    // Its own cooldown, not the refresh interval: a failing database is not asked
+                    // twice as often because positive answers are refreshed fast (review, orm#156).
+                    $this->nextCheckAt = max($this->nextCheckAt, $this->now() + self::UNREADABLE_FOR_SECONDS);
                 }
             }
         }

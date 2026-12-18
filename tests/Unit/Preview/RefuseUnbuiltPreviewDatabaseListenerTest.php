@@ -26,18 +26,22 @@ final class RefuseUnbuiltPreviewDatabaseListenerTest extends TestCase
 
     private ?OrmManager $orm = null;
 
+    private mixed $heldGate = null;
+
     protected function setUp(): void
     {
         $this->appEnv = getenv('APP_ENV');
         $this->file = sys_get_temp_dir() . '/semitexa-preview-gate-' . bin2hex(random_bytes(4)) . '.sqlite';
-        // Each test starts as a fresh worker that has seen no mark.
-        (new \ReflectionProperty(RefuseUnbuiltPreviewDatabaseListener::class, 'gate'))->setValue(null, null);
+        // Each test starts as a fresh worker that has seen no mark; the gate held before is put back.
+        $gate = new \ReflectionProperty(RefuseUnbuiltPreviewDatabaseListener::class, 'gate');
+        $this->heldGate = $gate->getValue();
+        $gate->setValue(null, null);
     }
 
     protected function tearDown(): void
     {
         putenv($this->appEnv === false ? 'APP_ENV' : 'APP_ENV=' . $this->appEnv);
-        (new \ReflectionProperty(RefuseUnbuiltPreviewDatabaseListener::class, 'gate'))->setValue(null, null);
+        (new \ReflectionProperty(RefuseUnbuiltPreviewDatabaseListener::class, 'gate'))->setValue(null, $this->heldGate);
         $this->orm?->shutdown();
         @unlink($this->file);
     }

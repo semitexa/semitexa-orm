@@ -55,9 +55,12 @@ final class PreviewDatabaseGateTest extends TestCase
         };
 
         self::assertSame(PreviewDatabaseGate::UNREADABLE, $gate->state($ask));
-        $this->now += PreviewDatabaseGate::RECHECK_SECONDS - 0.1;
+        $this->now += PreviewDatabaseGate::UNREADABLE_FOR_SECONDS - 0.1;
         self::assertSame(PreviewDatabaseGate::UNREADABLE, $gate->state($ask), 'not "unbuilt" while cooling down');
-        self::assertSame(1, $asked->count());
+        self::assertSame(1, $asked->count(), 'held five seconds from the failure, past the 2.5 s refresh');
+        $this->now += 0.1;
+        $gate->state($ask);
+        self::assertSame(2, $asked->count(), 'asked again once the cooldown ends');
     }
 
     /** Review, orm#156: a slow check that started earlier does not overwrite a newer answer. */
