@@ -39,7 +39,13 @@ final class PreviewBuildLockMysqlTest extends TestCase
         $next->release();
     }
 
-    /** Review, orm#157: a build whose lock session ended knows it before it writes again. */
+    /**
+     * Review, orm#157: a build whose lock session ended knows it before it writes again.
+     *
+     * Needs Performance Schema on and SELECT on performance_schema.variables_by_thread and
+     * performance_schema.threads for the test user (the project's MySQL image has both): the lock
+     * session's own wait_timeout is read from there.
+     */
     #[Test]
     public function a_lock_whose_session_ended_is_no_longer_held(): void
     {
@@ -49,10 +55,15 @@ final class PreviewBuildLockMysqlTest extends TestCase
         self::assertNotNull($lock);
         self::assertTrue($lock->holds());
         $name = ['n' => 'semitexa_preview_build_' . substr(hash('sha256', $database), 0, 32)];
-        $timeout = $orm->getAdapter()->execute(
-            "SELECT VARIABLE_VALUE AS v FROM performance_schema.variables_by_thread v JOIN performance_schema.threads t ON t.THREAD_ID = v.THREAD_ID WHERE v.VARIABLE_NAME = 'wait_timeout' AND t.PROCESSLIST_ID = IS_USED_LOCK(:n)",
-            $name,
-        )->fetchOne();
+        try {
+            $timeout = $orm->getAdapter()->execute(
+                "SELECT VARIABLE_VALUE AS v FROM performance_schema.variables_by_thread v JOIN performance_schema.threads t ON t.THREAD_ID = v.THREAD_ID WHERE v.VARIABLE_NAME = 'wait_timeout' AND t.PROCESSLIST_ID = IS_USED_LOCK(:n)",
+                $name,
+            )->fetchOne();
+        } catch (\PDOException|\Semitexa\Orm\Exception\DatabaseException $e) {
+            $lock->release();
+            self::fail('This test reads the lock session\'s wait_timeout from Performance Schema: it needs performance_schema ON and SELECT on performance_schema.variables_by_thread and .threads for the test user. ' . $e->getMessage());
+        }
         self::assertSame(['v' => '31536000'], $timeout, 'the idle lock session is not ended by a short wait_timeout');
 
         $holder = $orm->getAdapter()->execute('SELECT IS_USED_LOCK(:n) AS id', $name)->fetchOne();

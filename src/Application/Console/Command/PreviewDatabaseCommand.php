@@ -20,7 +20,6 @@ use Semitexa\Orm\Application\Service\Sync\SchemaReset;
 use Semitexa\Orm\Application\Service\Sync\SchemaSyncLock;
 use Semitexa\Orm\Application\Service\Sync\SeedRunner;
 use Semitexa\Orm\Application\Service\Sync\SyncEngine;
-use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -72,7 +71,7 @@ final class PreviewDatabaseCommand extends BaseCommand
         }
         // One build at a time, from the check to the mark (review, orm#157): held by this process
         // across the steps' shutdowns, and freed when it ends, however it ends.
-        $lock = PreviewBuildLock::acquire(DialectResolver::for($orm->getAdapter()), $orm->getDatabaseName(), static fn (): OrmManager => new OrmManager(config: ConnectionConfig::fromEnvironment('default'), connectionName: 'preview-build-lock'));
+        $lock = PreviewBuildLock::acquire(DialectResolver::for($orm->getAdapter()), $orm->getDatabaseName(), static fn (): OrmManager => $orm->sibling('preview-build-lock'));
         if ($lock === null) {
             $io->error(sprintf('Another preview:database run is building %s; nothing was touched. Run it again once that one has finished.', $orm->getDatabaseName()));
             $orm->shutdown();

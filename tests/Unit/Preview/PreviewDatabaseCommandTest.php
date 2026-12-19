@@ -338,6 +338,25 @@ final class PreviewDatabaseCommandTest extends TestCase
 
     private ?OrmManager $orm = null;
 
+    /**
+     * Review, orm#157: the build lock opens on the server and database of the manager the build
+     * runs on, not on the environment's: a sibling carries that manager's own configuration.
+     */
+    #[Test]
+    public function the_lock_manager_is_configured_like_the_build_manager(): void
+    {
+        $registered = new OrmManager(config: new ConnectionConfig(driver: 'mysql', host: 'preview-db.internal', database: 'preview_of_pr_42'));
+
+        $sibling = $registered->sibling('preview-build-lock');
+
+        self::assertNotSame($registered, $sibling);
+        self::assertSame('preview_of_pr_42', $sibling->getDatabaseName());
+        self::assertSame('mysql', $sibling->getDriver());
+        self::assertSame($registered->getClassDiscovery(), $sibling->getClassDiscovery());
+        $config = new \ReflectionProperty(OrmManager::class, 'config');
+        self::assertSame($config->getValue($registered), $config->getValue($sibling), 'the same host, port, user and database');
+    }
+
     private function orm(): OrmManager
     {
         return $this->orm ??= new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqlitePath: $this->file));

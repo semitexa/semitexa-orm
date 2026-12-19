@@ -88,6 +88,12 @@ class OrmManager
         return $this->classDiscovery;
     }
 
+    /** A manager of its own for the same database, under another connection name: its own pool, its own sessions. */
+    public function sibling(string $connectionName): self
+    {
+        return new self($this->classDiscovery, $this->config, $connectionName, $this->events);
+    }
+
     public function getAdapter(): DatabaseAdapterInterface
     {
         // A request-time getAdapter() may hold an adapter built at bootstrap over a
@@ -737,8 +743,8 @@ class OrmManager
             $queryTimeout = $this->config->queryTimeout;
             $connectFailureCooldown = $this->config->connectFailureCooldown;
         } else {
-            $host = $this->resolveDbHost();
-            $port = $this->resolveDbPort();
+            $host = $this->resolveDbEndpoint('HOST', '127.0.0.1');
+            $port = $this->resolveDbEndpoint('PORT', '3306');
             $database = Environment::getEnvValue('DB_DATABASE', 'semitexa');
             $username = Environment::getEnvValue('DB_USERNAME') ?? Environment::getEnvValue('DB_USER', 'root');
             $password = Environment::getEnvValue('DB_PASSWORD', '');
@@ -858,26 +864,12 @@ class OrmManager
     }
 
     /** When running on host (CLI), use DB_CLI_* so GUI/CLI connect to host port; inside Docker use DB_HOST/DB_PORT. */
-    private function resolveDbHost(): string
+    /** DB_HOST or DB_PORT ($what), or its DB_CLI_ twin outside Docker when that one is set. */
+    private function resolveDbEndpoint(string $what, string $default): string
     {
-        if (!$this->isRunningInDocker()) {
-            $cliHost = Environment::getEnvValue('DB_CLI_HOST');
-            if ($cliHost !== null && $cliHost !== '') {
-                return $cliHost;
-            }
-        }
-        return Environment::getEnvValue('DB_HOST', '127.0.0.1');
-    }
+        $cli = $this->isRunningInDocker() ? null : Environment::getEnvValue('DB_CLI_' . $what);
 
-    private function resolveDbPort(): string
-    {
-        if (!$this->isRunningInDocker()) {
-            $cliPort = Environment::getEnvValue('DB_CLI_PORT');
-            if ($cliPort !== null && $cliPort !== '') {
-                return $cliPort;
-            }
-        }
-        return Environment::getEnvValue('DB_PORT', '3306');
+        return $cli !== null && $cli !== '' ? $cli : (string) Environment::getEnvValue('DB_' . $what, $default);
     }
 
     private function isRunningInDocker(): bool
