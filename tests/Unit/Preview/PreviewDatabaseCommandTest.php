@@ -148,6 +148,19 @@ final class PreviewDatabaseCommandTest extends TestCase
         self::assertSame([PreviewDatabase::MARKER_TABLE, PreviewDatabase::BUILD_TABLE], $this->tables());
     }
 
+    /** Review, orm#157: a build table with no owner's row, from a schema copy say, is no build. */
+    #[Test]
+    public function a_build_table_without_its_row_is_refused(): void
+    {
+        putenv('APP_ENV=preview');
+        $this->orm()->getAdapter()->execute('CREATE TABLE ' . PreviewDatabase::BUILD_TABLE . ' (owner VARCHAR(32) NOT NULL)');
+        $this->orm()->getAdapter()->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
+
+        self::assertSame(Command::FAILURE, $this->tester()->execute([]));
+        self::assertSame([], $this->ran->getArrayCopy());
+        self::assertSame(['orders', PreviewDatabase::BUILD_TABLE], $this->tables(), 'nothing was dropped');
+    }
+
     /** Review, orm#155: a mark whose row never landed is no mark. */
     #[Test]
     public function a_mark_table_without_its_row_is_refused(): void

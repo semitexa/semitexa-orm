@@ -48,7 +48,8 @@ final class PreviewDatabase
 
     /**
      * Whether preview:database may drop and build it: empty but for its own tables, marked, or
-     * left by a build of its own that stopped.
+     * left by a build of its own that stopped. A build is known by its owner's row, as a mark by
+     * its row: an empty build table, from a schema copy say, proves nothing (review, orm#157).
      *
      * @param list<string> $tables
      */
@@ -56,7 +57,7 @@ final class PreviewDatabase
     {
         return array_values(array_diff($tables, self::TABLES)) === []
             || self::hasRow($adapter, $tables, self::MARKER_TABLE)
-            || in_array(self::BUILD_TABLE, $tables, true);
+            || self::hasRow($adapter, $tables, self::BUILD_TABLE);
     }
 
     /**

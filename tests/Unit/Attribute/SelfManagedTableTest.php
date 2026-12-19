@@ -111,7 +111,8 @@ final class SelfManagedTableTest extends TestCase
         /** @var list<string> $tables */
         $tables = $resolve->invoke(new OrmManager($failing));
 
-        self::assertSame(\Semitexa\Orm\Application\Service\Preview\PreviewDatabase::TABLES, array_values(array_intersect($tables, \Semitexa\Orm\Application\Service\Preview\PreviewDatabase::TABLES)));
+        // Membership, not order: ORM_IGNORE_TABLES from the environment may list them either way (review, orm#157).
+        self::assertEqualsCanonicalizing(\Semitexa\Orm\Application\Service\Preview\PreviewDatabase::TABLES, array_values(array_intersect($tables, \Semitexa\Orm\Application\Service\Preview\PreviewDatabase::TABLES)));
     }
 
     #[Test]
