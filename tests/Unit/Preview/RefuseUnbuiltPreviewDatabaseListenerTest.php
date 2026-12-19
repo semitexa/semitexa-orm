@@ -82,12 +82,12 @@ final class RefuseUnbuiltPreviewDatabaseListenerTest extends TestCase
     public function a_preview_on_its_marked_database_is_served(): void
     {
         putenv('APP_ENV=preview');
-        PreviewDatabase::mark($this->orm()->getAdapter(), new \DateTimeImmutable());
+        PreviewDatabase::mark($this->orm()->getAdapter(), PreviewDatabase::startBuilding($this->orm()->getAdapter()), new \DateTimeImmutable());
         $context = $this->context();
 
         $this->listener()->handle($context);
 
-        self::assertSame(['semitexa_preview_database'], $this->tables(), 'the check changed nothing');
+        self::assertSame(['semitexa_preview_database', 'semitexa_preview_database_build'], $this->tables(), 'the check changed nothing');
     }
 
     #[Test]

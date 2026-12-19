@@ -583,10 +583,9 @@ class OrmManager
             // attribute exists to fix.
             $classes = $this->classDiscovery->findClassesWithAttribute(SelfManagedTable::class);
         } catch (\Throwable) {
-            // Discovery is a convenience here, not a correctness requirement: if
-            // it cannot run, fall back to the env list rather than failing the
-            // whole sync. The cost is the pre-existing behaviour, not worse.
-            return [];
+            // Not failing the whole sync: the env list, plus the tables orm owns itself, which a
+            // DROP must never reach whatever discovery does (a preview's mark, review orm#157).
+            return \Semitexa\Orm\Application\Service\Preview\PreviewDatabase::TABLES;
         }
 
         foreach ($classes as $class) {

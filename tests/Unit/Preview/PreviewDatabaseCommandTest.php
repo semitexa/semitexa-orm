@@ -78,14 +78,14 @@ final class PreviewDatabaseCommandTest extends TestCase
 
         self::assertSame(Command::SUCCESS, $this->tester()->execute([]));
         self::assertSame(['orm:sync', 'orm:seed'], $this->ran->getArrayCopy());
-        self::assertSame([PreviewDatabase::MARKER_TABLE], $this->tables());
+        self::assertSame([PreviewDatabase::MARKER_TABLE, PreviewDatabase::BUILD_TABLE], $this->tables());
 
         // Its own database again: left over rows go, and it is built afresh.
         $this->orm()->getAdapter()->execute('CREATE TABLE drafts (id INTEGER PRIMARY KEY)');
         $this->ran->exchangeArray([]);
         self::assertSame(Command::SUCCESS, $this->tester()->execute([]));
         self::assertSame(['orm:sync', 'orm:seed'], $this->ran->getArrayCopy());
-        self::assertSame([PreviewDatabase::MARKER_TABLE], $this->tables(), 'the leftover table was dropped');
+        self::assertSame([PreviewDatabase::MARKER_TABLE, PreviewDatabase::BUILD_TABLE], $this->tables(), 'the leftover table was dropped');
     }
 
     /** tk-preview-build-recoverable-after-interruption: a failed build is never served, and the next run rebuilds it. */
@@ -98,13 +98,13 @@ final class PreviewDatabaseCommandTest extends TestCase
         self::assertSame(['orm:sync', 'orm:seed'], $this->ran->getArrayCopy());
         // The stub steps create no table: what is left is what the build made, marked building.
         $this->orm()->getAdapter()->execute('CREATE TABLE half_built (id INTEGER PRIMARY KEY)');
-        self::assertSame(['half_built', PreviewDatabase::MARKER_TABLE], $this->tables());
+        self::assertSame(['half_built', PreviewDatabase::BUILD_TABLE], $this->tables(), 'held by the build, the mark dropped');
         self::assertFalse(PreviewDatabase::isMarked($this->orm()->getAdapter(), $this->tables()), 'not served');
 
         $this->ran->exchangeArray([]);
         self::assertSame(Command::SUCCESS, $this->tester()->execute([]), 'the next run rebuilds it');
         self::assertSame(['orm:sync', 'orm:seed'], $this->ran->getArrayCopy());
-        self::assertSame([PreviewDatabase::MARKER_TABLE], $this->tables());
+        self::assertSame([PreviewDatabase::MARKER_TABLE, PreviewDatabase::BUILD_TABLE], $this->tables());
         self::assertTrue(PreviewDatabase::isMarked($this->orm()->getAdapter(), $this->tables()));
     }
 
@@ -124,12 +124,12 @@ final class PreviewDatabaseCommandTest extends TestCase
         // What the next build did before it stopped: the mark turned, one table of two dropped.
         PreviewDatabase::startBuilding($adapter);
         $adapter->execute('DROP TABLE orders');
-        self::assertSame(['products', PreviewDatabase::MARKER_TABLE], $this->tables());
+        self::assertSame(['products', PreviewDatabase::BUILD_TABLE], $this->tables());
         self::assertFalse(PreviewDatabase::isMarked($adapter, $this->tables()), 'never served');
 
         $this->ran->exchangeArray([]);
         self::assertSame(Command::SUCCESS, $this->tester()->execute([]));
-        self::assertSame([PreviewDatabase::MARKER_TABLE], $this->tables(), 'the leftover table was dropped');
+        self::assertSame([PreviewDatabase::MARKER_TABLE, PreviewDatabase::BUILD_TABLE], $this->tables(), 'the leftover table was dropped');
         self::assertTrue(PreviewDatabase::isMarked($adapter, $this->tables()));
     }
 
@@ -145,7 +145,7 @@ final class PreviewDatabaseCommandTest extends TestCase
 
         self::assertTrue(PreviewDatabase::isMarked($adapter, $this->tables()));
         self::assertSame(Command::SUCCESS, $this->tester()->execute([]));
-        self::assertSame([PreviewDatabase::MARKER_TABLE], $this->tables());
+        self::assertSame([PreviewDatabase::MARKER_TABLE, PreviewDatabase::BUILD_TABLE], $this->tables());
     }
 
     /** Review, orm#155: a mark whose row never landed is no mark. */
@@ -161,22 +161,45 @@ final class PreviewDatabaseCommandTest extends TestCase
         self::assertSame(['orders', PreviewDatabase::MARKER_TABLE], $this->tables());
     }
 
-    /** Review, orm#156: a build turns the mark to building before anything is dropped; nothing else is touched. */
+    /**
+     * Review, orm#156/#157: a build takes the database before anything is dropped, and touches
+     * nothing else; the mark is gone, so a worker from before the build table serves nothing either.
+     */
     #[Test]
-    public function starting_a_build_turns_the_mark_to_building_and_touches_nothing_else(): void
+    public function starting_a_build_holds_the_database_and_touches_nothing_else(): void
     {
         $adapter = $this->orm()->getAdapter();
-        PreviewDatabase::mark($adapter, new \DateTimeImmutable());
+        PreviewDatabase::mark($adapter, PreviewDatabase::startBuilding($adapter), new \DateTimeImmutable());
         $adapter->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
         self::assertTrue(PreviewDatabase::isMarked($adapter, $this->tables()));
 
         PreviewDatabase::startBuilding($adapter);
         PreviewDatabase::startBuilding($adapter);
 
-        self::assertSame(['orders', PreviewDatabase::MARKER_TABLE], $this->tables());
-        self::assertSame([['built_at' => PreviewDatabase::BUILDING]], $adapter->execute('SELECT built_at FROM ' . PreviewDatabase::MARKER_TABLE)->fetchAll());
+        self::assertSame(['orders', PreviewDatabase::BUILD_TABLE], $this->tables(), 'the mark is gone: a worker reading only it serves nothing');
+        self::assertSame(1, count($adapter->execute('SELECT owner FROM ' . PreviewDatabase::BUILD_TABLE)->fetchAll()), 'one row, moved by each start');
         self::assertFalse(PreviewDatabase::isMarked($adapter, $this->tables()));
         self::assertTrue(PreviewDatabase::mayBuildOn($adapter, $this->tables()));
+    }
+
+    /** Review, orm#157: a build another run took over never publishes; the run holding it does. */
+    #[Test]
+    public function only_the_build_holding_the_database_marks_it(): void
+    {
+        $adapter = $this->orm()->getAdapter();
+        $first = PreviewDatabase::startBuilding($adapter);
+        $second = PreviewDatabase::startBuilding($adapter);
+
+        try {
+            PreviewDatabase::mark($adapter, $first, new \DateTimeImmutable());
+            self::fail('the build that was taken over marked the database');
+        } catch (\RuntimeException $e) {
+            self::assertSame('another preview:database run took this database over; that run marks it when it is done', $e->getMessage());
+        }
+        self::assertFalse(PreviewDatabase::isMarked($adapter, $this->tables()), 'not served while the second build runs');
+
+        PreviewDatabase::mark($adapter, $second, new \DateTimeImmutable());
+        self::assertTrue(PreviewDatabase::isMarked($adapter, $this->tables()));
     }
 
     /** Review, orm#155: an in-memory database is a new one per connection; checked is not built. */
@@ -201,7 +224,7 @@ final class PreviewDatabaseCommandTest extends TestCase
             (new \ReflectionClass(PreviewDatabase::class))->getAttributes(SelfManagedTable::class),
         );
 
-        self::assertSame([PreviewDatabase::MARKER_TABLE], $declared);
+        self::assertSame([PreviewDatabase::MARKER_TABLE, PreviewDatabase::BUILD_TABLE], $declared);
     }
 
     private function tester(bool $seedFails = false): CommandTester

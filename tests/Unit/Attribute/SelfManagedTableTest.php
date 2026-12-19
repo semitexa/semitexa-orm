@@ -97,6 +97,23 @@ final class SelfManagedTableTest extends TestCase
         }
     }
 
+    /** Review, orm#157: a discovery that fails still leaves a preview's tables out of the drop. */
+    #[Test]
+    public function a_previews_tables_are_ignored_even_when_discovery_fails(): void
+    {
+        $failing = new class () extends \Semitexa\Core\Discovery\ClassDiscovery {
+            public function findClassesWithAttribute(string $attributeClass): array
+            {
+                throw new \RuntimeException('discovery is down');
+            }
+        };
+        $resolve = new ReflectionMethod(OrmManager::class, 'resolveIgnoreTables');
+        /** @var list<string> $tables */
+        $tables = $resolve->invoke(new OrmManager($failing));
+
+        self::assertSame(\Semitexa\Orm\Application\Service\Preview\PreviewDatabase::TABLES, array_values(array_intersect($tables, \Semitexa\Orm\Application\Service\Preview\PreviewDatabase::TABLES)));
+    }
+
     #[Test]
     public function the_update_journals_are_protected_from_the_two_phase_drop(): void
     {
