@@ -467,7 +467,7 @@ class OrmManager
             if ($this->config->driver === 'sqlite') {
                 return $this->config->sqliteMemory
                     ? ':memory:'
-                    : ($this->config->sqlitePath ?? 'sqlite');
+                    : ($this->config->sqlitePath ?: ProjectRoot::get() . '/var/database/semitexa.sqlite'); // the file the adapter opens
             }
 
             return $this->config->database;
@@ -480,7 +480,7 @@ class OrmManager
             }
 
             return Environment::getEnvValue('DB_SQLITE_PATH', ProjectRoot::get() . '/var/database/semitexa.sqlite')
-                ?? ProjectRoot::get() . '/var/database/semitexa.sqlite';
+                ?: ProjectRoot::get() . '/var/database/semitexa.sqlite';
         }
 
         return Environment::getEnvValue('DB_DATABASE', 'semitexa') ?? 'semitexa';

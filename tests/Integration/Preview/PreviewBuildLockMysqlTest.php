@@ -37,4 +37,30 @@ final class PreviewBuildLockMysqlTest extends TestCase
         self::assertNotNull($next, 'released, the next run takes it');
         $next->release();
     }
+
+    /** Review, orm#157: a build whose lock session ended knows it before it writes again. */
+    #[Test]
+    public function a_lock_whose_session_ended_is_no_longer_held(): void
+    {
+        $orm = self::mysqlOrm('GET_LOCK is MySQL\'s');
+        $database = $orm->getDatabaseName() . '-' . bin2hex(random_bytes(4));
+        $lock = PreviewBuildLock::acquire(DialectResolver::forDriver('mysql'), $database, static fn (): OrmManager => self::configuredOrm());
+        self::assertNotNull($lock);
+        self::assertTrue($lock->holds());
+        $name = ['n' => 'semitexa_preview_build_' . substr(hash('sha256', $database), 0, 32)];
+        $timeout = $orm->getAdapter()->execute(
+            "SELECT VARIABLE_VALUE AS v FROM performance_schema.variables_by_thread v JOIN performance_schema.threads t ON t.THREAD_ID = v.THREAD_ID WHERE v.VARIABLE_NAME = 'wait_timeout' AND t.PROCESSLIST_ID = IS_USED_LOCK(:n)",
+            $name,
+        )->fetchOne();
+        self::assertSame(['v' => '31536000'], $timeout, 'the idle lock session is not ended by a short wait_timeout');
+
+        $holder = $orm->getAdapter()->execute('SELECT IS_USED_LOCK(:n) AS id', $name)->fetchOne();
+        self::assertIsArray($holder);
+        self::assertIsNumeric($holder['id'] ?? null);
+        $orm->getAdapter()->execute('KILL ' . (int) $holder['id']);
+
+        self::assertFalse($lock->holds());
+        $lock->release();
+        $orm->shutdown();
+    }
 }

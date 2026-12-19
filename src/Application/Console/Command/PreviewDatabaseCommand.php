@@ -73,13 +73,13 @@ final class PreviewDatabaseCommand extends BaseCommand
             return Command::FAILURE;
         }
         try {
-            return $this->build($io, $output, $orm);
+            return $this->build($io, $output, $orm, $lock);
         } finally {
             $lock->release();
         }
     }
 
-    private function build(SymfonyStyle $io, OutputInterface $output, OrmManager $orm): int
+    private function build(SymfonyStyle $io, OutputInterface $output, OrmManager $orm, PreviewBuildLock $lock): int
     {
         $collector = $orm->getSchemaCollector();
         $collector->collect();
@@ -106,6 +106,9 @@ final class PreviewDatabaseCommand extends BaseCommand
         // name order, and a table gone with the mark still readable is a half-reset database a
         // server would serve (review, orm#156). Both tables outlive the reset, so a build stopped
         // anywhere from here is retried by the next run (tk-preview-build-recoverable-after-interruption).
+        if (!$lock->holds()) {
+            return $this->lockLost($io, $orm);
+        }
         $token = PreviewDatabase::startBuilding($orm->getAdapter());
         $dropped = $reset->dropAll(keep: PreviewDatabase::TABLES);
         $io->text(sprintf('Dropped %d table(s) from %s.', count($dropped), $orm->getDatabaseName()));
@@ -113,6 +116,9 @@ final class PreviewDatabaseCommand extends BaseCommand
 
         $application = $this->getApplication() ?? throw new \LogicException('preview:database runs inside the console application');
         foreach (['orm:sync' => ['--connection' => 'default'], 'orm:seed' => []] as $step => $arguments) {
+            if (!$lock->holds()) {
+                return $this->lockLost($io, $orm);
+            }
             $result = $application->find($step)->run(new ArrayInput($arguments), $output);
             if ($result !== Command::SUCCESS) {
                 $io->error(sprintf('%s failed; the database is held by this build, so it is not served; run preview:database again to rebuild it.', $step));
@@ -122,6 +128,9 @@ final class PreviewDatabaseCommand extends BaseCommand
         }
 
         // Marked last, by this build's token only: a build that stopped half-way is never served.
+        if (!$lock->holds()) {
+            return $this->lockLost($io, $orm);
+        }
         try {
             PreviewDatabase::mark($orm->getAdapter(), $token, new \DateTimeImmutable());
         } catch (\RuntimeException $e) {
@@ -134,5 +143,14 @@ final class PreviewDatabaseCommand extends BaseCommand
         $io->success(sprintf('Preview database %s built from the schema and the seeds.', $orm->getDatabaseName()));
 
         return Command::SUCCESS;
+    }
+
+    /** The build lost its lock (its session ended): it stops, unmarked, and writes nothing more. */
+    private function lockLost(SymfonyStyle $io, OrmManager $orm): int
+    {
+        $io->error('This build lost its lock on the database (its session ended), so another run may hold it now; it stops without writing more. The database is not served until a build marks it.');
+        $orm->shutdown();
+
+        return Command::FAILURE;
     }
 }

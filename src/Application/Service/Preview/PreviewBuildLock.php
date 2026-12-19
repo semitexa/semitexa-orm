@@ -22,7 +22,7 @@ use Semitexa\Orm\OrmManager;
 final class PreviewBuildLock
 {
     /** @param resource|null $file */
-    private function __construct(private ?OrmManager $holder, private ?\PDO $session, private $file) {}
+    private function __construct(private ?OrmManager $holder, private ?\PDO $session, private $file, private string $database = '') {}
 
     /**
      * The lock, or null when another run holds it.
@@ -33,7 +33,11 @@ final class PreviewBuildLock
     public static function acquire(SqlDialect $dialect, string $database, \Closure $connect): ?self
     {
         if (!$dialect->usesConnectionPool()) { // one file handle, no server to hold a lock
-            $file = @fopen($database . '.preview-build.lock', 'c');
+            // Beside the file itself: a symlink or a relative path to the same database is one lock (review, orm#157).
+            $real = realpath($database);
+            $dir = $real === false ? realpath(dirname($database)) : false;
+            $path = $real !== false ? $real : ($dir !== false ? $dir . '/' . basename($database) : $database);
+            $file = @fopen($path . '.preview-build.lock', 'c');
             if ($file === false) {
                 throw new \RuntimeException(sprintf('preview:database cannot open its build lock beside %s', $database));
             }
@@ -49,9 +53,11 @@ final class PreviewBuildLock
         // The session itself, kept out of the pool: a connection pushed back may be closed, and
         // its lock with it (as SchemaSyncLock holds its own).
         $session = $holder->getPool()->pop();
+        // Idle while the build's steps run on other connections: a short wait_timeout would end the
+        // session and free the lock under a live build (review, orm#157). A year, MySQL's maximum.
+        $session->exec('SET SESSION wait_timeout = 31536000');
         $statement = $session->prepare('SELECT GET_LOCK(:name, 0)');
-        // A lock name is server-wide and at most 64 characters: the database's, hashed.
-        $statement->execute(['name' => 'semitexa_preview_build_' . substr(hash('sha256', $database), 0, 32)]);
+        $statement->execute(['name' => self::lockName($database)]);
         $got = $statement->fetchColumn();
         if (!is_scalar($got) || (string) $got !== '1') {
             $holder->getPool()->push($session);
@@ -60,7 +66,39 @@ final class PreviewBuildLock
             return null;
         }
 
-        return new self($holder, $session, null);
+        return new self($holder, $session, null, $database);
+    }
+
+    /**
+     * Whether this run still holds the lock: asked before every step that writes, so a build whose
+     * lock session was ended (KILL, a server restart) stops instead of writing beside the run
+     * that took the database over (review, orm#157).
+     *
+     * @phpstan-impure
+     */
+    public function holds(): bool
+    {
+        if ($this->file !== null) {
+            return is_resource($this->file);
+        }
+        if ($this->session === null) {
+            return false;
+        }
+        try {
+            $statement = $this->session->prepare('SELECT IS_USED_LOCK(:name) = CONNECTION_ID()');
+            $statement->execute(['name' => self::lockName($this->database)]);
+            $held = $statement->fetchColumn();
+
+            return is_scalar($held) && (string) $held === '1';
+        } catch (\PDOException) {
+            return false; // the session is gone, and its lock with it
+        }
+    }
+
+    /** A lock name is server-wide and at most 64 characters: the database's, hashed. */
+    private static function lockName(string $database): string
+    {
+        return 'semitexa_preview_build_' . substr(hash('sha256', $database), 0, 32);
     }
 
     public function release(): void

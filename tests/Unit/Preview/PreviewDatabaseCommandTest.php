@@ -119,6 +119,33 @@ final class PreviewDatabaseCommandTest extends TestCase
         $after->release();
     }
 
+    /** Review, orm#157: with no path set, the database's name is the file the adapter opens. */
+    #[Test]
+    public function a_sqlite_database_with_no_path_is_named_by_the_file_it_opens(): void
+    {
+        $orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite'));
+
+        self::assertSame(\Semitexa\Core\Support\ProjectRoot::get() . '/var/database/semitexa.sqlite', $orm->getDatabaseName());
+    }
+
+    /** Review, orm#157: a symlink to the database is the same database, so the same lock. */
+    #[Test]
+    public function a_symlink_to_the_database_takes_the_same_lock(): void
+    {
+        touch($this->file);
+        $alias = $this->file . '.alias';
+        symlink($this->file, $alias);
+        $none = static fn (): never => throw new \LogicException('SQLite needs no connection');
+        $building = PreviewBuildLock::acquire(DialectResolver::forDriver('sqlite'), $this->file, $none);
+        self::assertNotNull($building);
+        try {
+            self::assertNull(PreviewBuildLock::acquire(DialectResolver::forDriver('sqlite'), $alias, $none));
+        } finally {
+            $building->release();
+            @unlink($alias);
+        }
+    }
+
     /** tk-preview-build-recoverable-after-interruption: a failed build is never served, and the next run rebuilds it. */
     #[Test]
     public function a_build_that_fails_half_way_is_not_served_and_the_next_run_rebuilds_it(): void
