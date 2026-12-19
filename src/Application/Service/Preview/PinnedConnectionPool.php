@@ -42,5 +42,6 @@ final class PinnedConnectionPool implements ConnectionPoolInterface
 
     public function switchTo(string $tenantId): void
     {
+        throw new \LogicException(sprintf('The preview build writes on the database it holds the lock for; it switches to no tenant (requested: %s).', $tenantId));
     }
 }
