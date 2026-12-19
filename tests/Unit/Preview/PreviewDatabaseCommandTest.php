@@ -126,6 +126,8 @@ final class PreviewDatabaseCommandTest extends TestCase
         $orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite'));
 
         self::assertSame(\Semitexa\Core\Support\ProjectRoot::get() . '/var/database/semitexa.sqlite', $orm->getDatabaseName());
+        // A path the adapter takes as given is named as given, '0' included (review, orm#157).
+        self::assertSame('0', (new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqlitePath: '0')))->getDatabaseName());
     }
 
     /** Review, orm#157: a symlink to the database is the same database, so the same lock. */
