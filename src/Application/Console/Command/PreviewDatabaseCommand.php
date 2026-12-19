@@ -177,7 +177,7 @@ final class PreviewDatabaseCommand extends BaseCommand
             $seeded = (new SeedRunner($writer, $orm->getClassDiscovery(), 'default'))->run();
             PreviewDatabase::mark($writer, $token, new \DateTimeImmutable());
         } catch (\Throwable $e) {
-            $io->error('The build stopped: ' . $e->getMessage() . '. The database is held by this build, so it is not served; run preview:database again to rebuild it.');
+            $io->error('The build stopped: ' . rtrim($e->getMessage(), '.') . '. The database is held by this build, so it is not served; run preview:database again to rebuild it.');
             $orm->shutdown();
 
             return Command::FAILURE;

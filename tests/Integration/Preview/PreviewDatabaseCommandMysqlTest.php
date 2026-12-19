@@ -10,7 +10,10 @@ use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Orm\Application\Console\Command\PreviewDatabaseCommand;
 use Semitexa\Orm\Application\Service\Connection\ConnectionRegistry;
 use Semitexa\Orm\Application\Service\Preview\PreviewDatabase;
+use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Attribute\Column;
 use Semitexa\Orm\Attribute\FromTable;
+use Semitexa\Orm\Attribute\PrimaryKey;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Tests\Fixture\Query\BookedNightResourceModel;
@@ -42,6 +45,7 @@ final class PreviewDatabaseCommandMysqlTest extends TestCase
 
     protected function tearDown(): void
     {
+        PreviewTakeoverPause::$whileSeeding = null;
         putenv($this->appEnv === false ? 'APP_ENV' : 'APP_ENV=' . $this->appEnv);
         $this->preview?->shutdown();
         if ($this->database !== '') {
@@ -53,26 +57,8 @@ final class PreviewDatabaseCommandMysqlTest extends TestCase
     #[Test]
     public function it_builds_and_marks_its_own_database_through_the_lock_session(): void
     {
-        putenv('APP_ENV=preview');
-        $env = ConnectionConfig::fromEnvironment('default');
-        $discovery = new class () extends ClassDiscovery {
-            public function findClassesWithAttribute(string $attributeClass): array
-            {
-                return $attributeClass === FromTable::class ? [BookedNightResourceModel::class] : [];
-            }
-        };
-        $this->preview = new OrmManager($discovery, new ConnectionConfig(
-            driver: 'mysql', host: $env->host, port: $env->port, database: $this->database,
-            username: $env->username, password: $env->password, cliHost: $env->cliHost, cliPort: $env->cliPort,
-        ));
-        $registry = new ConnectionRegistry();
-        $registry->register('default', $this->preview);
-        $command = new PreviewDatabaseCommand();
-        (new \ReflectionProperty(PreviewDatabaseCommand::class, 'connections'))->setValue($command, $registry);
-        $application = new Application();
-        $application->setAutoExit(false);
-        $application->add($command);
-        $tester = new CommandTester($command);
+        $this->preview = $this->manager(BookedNightResourceModel::class);
+        $tester = self::tester($this->preview);
 
         self::assertSame(Command::SUCCESS, $tester->execute([]), $tester->getDisplay());
 
@@ -81,4 +67,109 @@ final class PreviewDatabaseCommandMysqlTest extends TestCase
         self::assertSame(['orm_test_booked_nights', PreviewDatabase::MARKER_TABLE, PreviewDatabase::BUILD_TABLE], $tables);
         self::assertTrue(PreviewDatabase::isMarked($this->preview->getAdapter(), $tables));
     }
+
+    /**
+     * Review, orm#157: build A is paused in its seeds, its lock session is ended from outside,
+     * and build B takes the database, rebuilds it and publishes. When A resumes, its next write
+     * fails: B's rows and B's mark are all the database holds.
+     */
+    #[Test]
+    public function a_build_resumed_after_another_took_over_writes_nothing_more(): void
+    {
+        $this->preview = $this->manager(PreviewTakeoverSeedModel::class);
+        $lockName = 'semitexa_preview_build_' . substr(hash('sha256', $this->database), 0, 32);
+        $taken = null;
+        PreviewTakeoverPause::$whileSeeding = function () use ($lockName, &$taken): void {
+            $holder = $this->server->getAdapter()->execute('SELECT IS_USED_LOCK(:n) AS id', ['n' => $lockName])->fetchOne();
+            self::assertIsArray($holder);
+            self::assertIsNumeric($holder['id'] ?? null, 'build A holds the lock while it seeds');
+            $this->server->getAdapter()->execute('KILL ' . (int) $holder['id']);
+
+            PreviewTakeoverPause::$seed = 'from-b';
+            $b = $this->manager(PreviewTakeoverSeedModel::class);
+            $taken = self::tester($b)->execute([]);
+            $b->shutdown();
+            PreviewTakeoverPause::$seed = 'from-a';
+        };
+        PreviewTakeoverPause::$seed = 'from-a';
+        $tester = self::tester($this->preview);
+
+        $resumed = $tester->execute([]);
+
+        self::assertSame(Command::SUCCESS, $taken, 'build B took the database over and published it. A: ' . $tester->getDisplay());
+        self::assertSame(Command::FAILURE, $resumed, $tester->getDisplay());
+        $reader = $this->manager(PreviewTakeoverSeedModel::class);
+        try {
+            self::assertSame([['id' => 'from-b']], $reader->getAdapter()->execute('SELECT id FROM preview_takeover_rows')->fetchAll(), 'build A wrote nothing after the takeover');
+            self::assertTrue(PreviewDatabase::isMarked($reader->getAdapter(), [PreviewDatabase::MARKER_TABLE, PreviewDatabase::BUILD_TABLE, 'preview_takeover_rows']), 'B\'s mark stands');
+        } finally {
+            $reader->shutdown();
+        }
+    }
+
+    /** A manager for the test's own database, finding only $model. */
+    private function manager(string $model): OrmManager
+    {
+        putenv('APP_ENV=preview');
+        $env = ConnectionConfig::fromEnvironment('default');
+        $discovery = new class ($model) extends ClassDiscovery {
+            public function __construct(private readonly string $model)
+            {
+            }
+
+            public function findClassesWithAttribute(string $attributeClass): array
+            {
+                return $attributeClass === FromTable::class ? [$this->model] : [];
+            }
+        };
+
+        return new OrmManager($discovery, new ConnectionConfig(
+            driver: 'mysql', host: $env->host, port: $env->port, database: $this->database,
+            username: $env->username, password: $env->password, cliHost: $env->cliHost, cliPort: $env->cliPort,
+        ));
+    }
+
+    private static function tester(OrmManager $orm): CommandTester
+    {
+        $registry = new ConnectionRegistry();
+        $registry->register('default', $orm);
+        $command = new PreviewDatabaseCommand();
+        (new \ReflectionProperty(PreviewDatabaseCommand::class, 'connections'))->setValue($command, $registry);
+        $application = new Application();
+        $application->setAutoExit(false);
+        $application->add($command);
+
+        return new CommandTester($command);
+    }
+}
+
+/** A seeded table whose defaults() can pause the build that asks for them. */
+#[FromTable(name: 'preview_takeover_rows')]
+final readonly class PreviewTakeoverSeedModel
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'manual')]
+        #[Column(type: MySqlType::Varchar, length: 16)]
+        public string $id,
+    ) {
+    }
+
+    /** @return list<self> */
+    public static function defaults(): array
+    {
+        $pause = PreviewTakeoverPause::$whileSeeding;
+        PreviewTakeoverPause::$whileSeeding = null;
+        if ($pause !== null) {
+            $pause();
+        }
+
+        return [new self(PreviewTakeoverPause::$seed)];
+    }
+}
+
+/** What the seeded table's defaults() do and hand back: the model's own properties are its columns. */
+final class PreviewTakeoverPause
+{
+    public static ?\Closure $whileSeeding = null;
+    public static string $seed = 'from-a';
 }
