@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Application\Service\Sync;
 
+use Semitexa\Orm\Adapter\ConnectionPoolInterface;
 use Semitexa\Orm\Exception\SchemaSyncLockLostException;
 use Semitexa\Orm\Exception\SchemaSyncLockTimeoutException;
 use Semitexa\Orm\OrmManager;
@@ -31,9 +32,15 @@ final class SchemaSyncLock
 {
     private const DEFAULT_WAIT_SECONDS = 300;
 
+    /**
+     * @param ConnectionPoolInterface|null $pool where the lock is held; the manager's own pool when
+     *        null. preview:database holds it on the session it writes on, so the build needs no
+     *        second one (review, orm#157).
+     */
     public function __construct(
         private readonly OrmManager $orm,
         private readonly int $waitSeconds = self::DEFAULT_WAIT_SECONDS,
+        private readonly ?ConnectionPoolInterface $pool = null,
     ) {}
 
     /**
@@ -53,7 +60,7 @@ final class SchemaSyncLock
         }
 
         $name = self::lockName($this->orm->getDatabaseName());
-        $pool = $this->orm->getPool();
+        $pool = $this->pool ?? $this->orm->getPool();
         $pdo  = $pool->pop();
 
         try {

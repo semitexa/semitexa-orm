@@ -34,7 +34,7 @@ final class NoDialectSniffingTest extends TestCase
         // The driver a pool lends to (lentConnection): only a pooled dialect has a pool.
         'Application/Service/Transaction/SharedTestTransaction.php' => 1,
         // The factory: it builds each adapter from the driver it reads (step 6 moves the comparator).
-        'OrmManager.php' => 9,
+        'OrmManager.php' => 8,
     ];
 
     #[Test]

@@ -7,7 +7,7 @@ namespace Semitexa\Orm\Application\Service\Preview;
 /**
  * Whether a preview may serve from its database, asked at most every RECHECK_SECONDS per
  * worker. A positive answer admits for SERVED_FOR_SECONDS from the start of its check and no
- * longer: a rebuild withdraws the mark first (preview:database), and a worker that saw it stops
+ * longer: a rebuild turns the mark to building first (preview:database), and a worker that saw it stops
  * serving within that bound instead of for the rest of its life (review, orm#156). A build that
  * finishes while the server runs is served within RECHECK_SECONDS, with no restart.
  *
@@ -23,7 +23,7 @@ final class PreviewDatabaseGate
 
     /**
      * How long a positive answer admits, counted from the start of its check: five seconds, the
-     * bound a withdrawn mark is honoured within; two intervals, so the refresh due after one has
+     * bound a mark turned to building is honoured within; two intervals, so the refresh due after one has
      * a whole interval to land before requests are refused.
      */
     public const SERVED_FOR_SECONDS = 2 * self::RECHECK_SECONDS;
