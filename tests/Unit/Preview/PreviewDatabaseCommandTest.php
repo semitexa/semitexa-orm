@@ -8,6 +8,8 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Application\Console\Command\PreviewDatabaseCommand;
 use Semitexa\Orm\Application\Service\Connection\ConnectionRegistry;
+use Semitexa\Orm\Adapter\DialectResolver;
+use Semitexa\Orm\Application\Service\Preview\PreviewBuildLock;
 use Semitexa\Orm\Application\Service\Preview\PreviewDatabase;
 use Semitexa\Orm\Application\Service\Sync\SchemaReset;
 use Semitexa\Orm\Attribute\SelfManagedTable;
@@ -41,6 +43,7 @@ final class PreviewDatabaseCommandTest extends TestCase
     {
         putenv($this->appEnv === false ? 'APP_ENV' : 'APP_ENV=' . $this->appEnv);
         @unlink($this->file);
+        @unlink($this->file . '.preview-build.lock');
     }
 
     #[Test]
@@ -86,6 +89,34 @@ final class PreviewDatabaseCommandTest extends TestCase
         self::assertSame(Command::SUCCESS, $this->tester()->execute([]));
         self::assertSame(['orm:sync', 'orm:seed'], $this->ran->getArrayCopy());
         self::assertSame([PreviewDatabase::MARKER_TABLE, PreviewDatabase::BUILD_TABLE], $this->tables(), 'the leftover table was dropped');
+    }
+
+    /** Review, orm#157: while one run builds, another touches nothing; once it is done, the next one builds. */
+    #[Test]
+    public function a_run_while_another_builds_refuses_and_touches_nothing(): void
+    {
+        putenv('APP_ENV=preview');
+        self::assertSame(Command::SUCCESS, $this->tester()->execute([]));
+        $this->orm()->getAdapter()->execute('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
+        $this->ran->exchangeArray([]);
+        $building = PreviewBuildLock::acquire(DialectResolver::forDriver('sqlite'), $this->file, static fn (): never => throw new \LogicException('SQLite needs no connection'));
+        self::assertNotNull($building);
+
+        try {
+            $tester = $this->tester();
+            self::assertSame(Command::FAILURE, $tester->execute([]));
+            self::assertStringContainsString('Another preview:database run is building', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
+            self::assertSame([], $this->ran->getArrayCopy(), 'neither sync nor seed ran');
+            self::assertSame(['orders', PreviewDatabase::MARKER_TABLE, PreviewDatabase::BUILD_TABLE], $this->tables(), 'nothing was dropped, the mark stands');
+        } finally {
+            $building->release();
+        }
+
+        self::assertSame(Command::SUCCESS, $this->tester()->execute([]));
+        self::assertSame(['orm:sync', 'orm:seed'], $this->ran->getArrayCopy());
+        $after = PreviewBuildLock::acquire(DialectResolver::forDriver('sqlite'), $this->file, static fn (): never => throw new \LogicException('SQLite needs no connection'));
+        self::assertNotNull($after, 'the run let its lock go');
+        $after->release();
     }
 
     /** tk-preview-build-recoverable-after-interruption: a failed build is never served, and the next run rebuilds it. */
