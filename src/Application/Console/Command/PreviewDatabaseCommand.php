@@ -8,11 +8,18 @@ use Semitexa\Core\Attribute\AsCommand;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Console\BaseCommand;
 use Semitexa\Core\Environment;
+use Semitexa\Core\Support\ProjectRoot;
 use Semitexa\Orm\Adapter\DialectResolver;
+use Semitexa\Orm\Adapter\MysqlAdapter;
 use Semitexa\Orm\Application\Service\Connection\ConnectionRegistry;
+use Semitexa\Orm\Application\Service\Preview\PinnedConnectionPool;
 use Semitexa\Orm\Application\Service\Preview\PreviewBuildLock;
 use Semitexa\Orm\Application\Service\Preview\PreviewDatabase;
+use Semitexa\Orm\Application\Service\Sync\AuditLogger;
 use Semitexa\Orm\Application\Service\Sync\SchemaReset;
+use Semitexa\Orm\Application\Service\Sync\SchemaSyncLock;
+use Semitexa\Orm\Application\Service\Sync\SeedRunner;
+use Semitexa\Orm\Application\Service\Sync\SyncEngine;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
 use Symfony\Component\Console\Command\Command;
@@ -90,9 +97,14 @@ final class PreviewDatabaseCommand extends BaseCommand
 
             return Command::FAILURE;
         }
-        $reset = new SchemaReset($orm->getAdapter(), $orm->getDriver(), $orm->getDatabaseName());
+        // On a server database every write of the build goes through the lock's own session, never
+        // replaced: once it ends, the build can write nothing more (review, orm#157).
+        $pinned = $lock->writePool();
+        $fenced = $pinned !== null ? new MysqlAdapter($pinned, 'default') : null;
+        $writer = $fenced ?? $orm->getAdapter();
+        $reset = new SchemaReset($writer, $orm->getDriver(), $orm->getDatabaseName());
         $tables = $reset->tables();
-        if (!PreviewDatabase::mayBuildOn($orm->getAdapter(), $tables)) {
+        if (!PreviewDatabase::mayBuildOn($writer, $tables)) {
             $io->error(sprintf(
                 'Database %s holds %d table(s) and was not built by preview:database; it may hold real rows, so a preview never drops or reuses it. Point the preview at an empty database. Nothing was touched.',
                 $orm->getDatabaseName(),
@@ -109,9 +121,12 @@ final class PreviewDatabaseCommand extends BaseCommand
         if (!$lock->holds()) {
             return $this->lockLost($io, $orm);
         }
-        $token = PreviewDatabase::startBuilding($orm->getAdapter());
+        $token = PreviewDatabase::startBuilding($writer);
         $dropped = $reset->dropAll(keep: PreviewDatabase::TABLES);
         $io->text(sprintf('Dropped %d table(s) from %s.', count($dropped), $orm->getDatabaseName()));
+        if ($fenced !== null) {
+            return $this->syncSeedAndMarkOn($fenced, $pinned, $orm, $token, $io);
+        }
         $orm->shutdown();
 
         $application = $this->getApplication() ?? throw new \LogicException('preview:database runs inside the console application');
@@ -141,6 +156,35 @@ final class PreviewDatabaseCommand extends BaseCommand
         }
         $orm->shutdown();
         $io->success(sprintf('Preview database %s built from the schema and the seeds.', $orm->getDatabaseName()));
+
+        return Command::SUCCESS;
+    }
+
+    /**
+     * The schema synced and the seeds run in this process, on the lock's session alone, then the
+     * mark: orm:sync and orm:seed would write through pooled connections that reconnect, which
+     * no lock fences (review, orm#157). A server database only; SQLite's flock ends only with
+     * this process, so its steps run as commands.
+     */
+    private function syncSeedAndMarkOn(MysqlAdapter $writer, PinnedConnectionPool $pinned, OrmManager $orm, string $token, SymfonyStyle $io): int
+    {
+        try {
+            $diff = $orm->getSchemaComparator()->compare($orm->getSchemaCollector()->collect());
+            $executed = [];
+            if (!$diff->isEmpty()) {
+                $engine = new SyncEngine($writer, new AuditLogger(ProjectRoot::get() . '/var/migrations/history'), $pinned, 'default');
+                $executed = (new SchemaSyncLock($orm))->run(static fn (): array => $engine->execute($engine->buildPlan($diff)));
+            }
+            $seeded = (new SeedRunner($writer, $orm->getClassDiscovery(), 'default'))->run();
+            PreviewDatabase::mark($writer, $token, new \DateTimeImmutable());
+        } catch (\Throwable $e) {
+            $io->error('The build stopped: ' . $e->getMessage() . '. The database is held by this build, so it is not served; run preview:database again to rebuild it.');
+            $orm->shutdown();
+
+            return Command::FAILURE;
+        }
+        $orm->shutdown();
+        $io->success(sprintf('Preview database %s built from the schema (%d operation(s)) and the seeds (%d table(s)).', $orm->getDatabaseName(), count($executed), count($seeded)));
 
         return Command::SUCCESS;
     }

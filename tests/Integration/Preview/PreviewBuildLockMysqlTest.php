@@ -7,6 +7,7 @@ namespace Semitexa\Orm\Tests\Integration\Preview;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Adapter\DialectResolver;
+use Semitexa\Orm\Adapter\MysqlAdapter;
 use Semitexa\Orm\Application\Service\Preview\PreviewBuildLock;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Tests\Support\RequiresDatabase;
@@ -20,7 +21,7 @@ final class PreviewBuildLockMysqlTest extends TestCase
     public function one_build_holds_the_database_until_it_lets_go(): void
     {
         $orm = self::mysqlOrm('GET_LOCK is MySQL\'s');
-        $database = $orm->getDatabaseName() . '-' . bin2hex(random_bytes(4));
+        $database = $orm->getDatabaseName();
         $connect = static fn (): OrmManager => self::configuredOrm();
 
         $first = PreviewBuildLock::acquire(DialectResolver::forDriver('mysql'), $database, $connect);
@@ -43,7 +44,7 @@ final class PreviewBuildLockMysqlTest extends TestCase
     public function a_lock_whose_session_ended_is_no_longer_held(): void
     {
         $orm = self::mysqlOrm('GET_LOCK is MySQL\'s');
-        $database = $orm->getDatabaseName() . '-' . bin2hex(random_bytes(4));
+        $database = $orm->getDatabaseName();
         $lock = PreviewBuildLock::acquire(DialectResolver::forDriver('mysql'), $database, static fn (): OrmManager => self::configuredOrm());
         self::assertNotNull($lock);
         self::assertTrue($lock->holds());
@@ -62,5 +63,45 @@ final class PreviewBuildLockMysqlTest extends TestCase
         self::assertFalse($lock->holds());
         $lock->release();
         $orm->shutdown();
+    }
+
+    /**
+     * Review, orm#157: the build writes through the lock's own session and no other. Once that
+     * session is ended from outside, the build's next write fails instead of landing on a fresh
+     * session beside the run that took the database over.
+     */
+    #[Test]
+    public function a_build_whose_lock_session_ended_writes_nothing_more(): void
+    {
+        $orm = self::mysqlOrm('GET_LOCK is MySQL\'s');
+        $database = $orm->getDatabaseName();
+        $table = 'preview_fence_' . bin2hex(random_bytes(4));
+        $lock = PreviewBuildLock::acquire(DialectResolver::forDriver('mysql'), $database, static fn (): OrmManager => self::configuredOrm());
+        self::assertNotNull($lock);
+        $pool = $lock->writePool();
+        self::assertNotNull($pool);
+        $writer = new MysqlAdapter($pool, 'default');
+        try {
+            $writer->execute("CREATE TABLE {$table} (id INT PRIMARY KEY)");
+            $writer->execute("INSERT INTO {$table} (id) VALUES (1)");
+            $session = $writer->execute('SELECT CONNECTION_ID() AS id')->fetchOne();
+            self::assertIsArray($session);
+            self::assertIsNumeric($session['id'] ?? null);
+            $holder = $orm->getAdapter()->execute('SELECT IS_USED_LOCK(:n) AS id', ['n' => 'semitexa_preview_build_' . substr(hash('sha256', $database), 0, 32)])->fetchOne();
+            self::assertSame(['id' => $session['id']], $holder, 'the writes run on the session that holds the lock');
+
+            $orm->getAdapter()->execute('KILL ' . (int) $session['id']);
+
+            try {
+                $writer->execute("INSERT INTO {$table} (id) VALUES (2)");
+                self::fail('a write landed after the lock session ended');
+            } catch (\Throwable) {
+            }
+            self::assertSame([['id' => 1]], $orm->getAdapter()->execute("SELECT id FROM {$table}")->fetchAll());
+        } finally {
+            $lock->release();
+            $orm->getAdapter()->execute("DROP TABLE IF EXISTS {$table}");
+            $orm->shutdown();
+        }
     }
 }

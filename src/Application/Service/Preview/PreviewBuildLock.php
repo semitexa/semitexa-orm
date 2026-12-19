@@ -21,6 +21,8 @@ use Semitexa\Orm\OrmManager;
  */
 final class PreviewBuildLock
 {
+    private ?PinnedConnectionPool $pinned = null;
+
     /** @param resource|null $file */
     private function __construct(private ?OrmManager $holder, private ?\PDO $session, private $file, private string $database = '') {}
 
@@ -56,6 +58,9 @@ final class PreviewBuildLock
         // Idle while the build's steps run on other connections: a short wait_timeout would end the
         // session and free the lock under a live build (review, orm#157). A year, MySQL's maximum.
         $session->exec('SET SESSION wait_timeout = 31536000');
+        // The build writes on this session: on the database it builds, whatever the lock's manager
+        // was configured with.
+        $session->exec('USE `' . str_replace('`', '``', $database) . '`');
         $statement = $session->prepare('SELECT GET_LOCK(:name, 0)');
         $statement->execute(['name' => self::lockName($database)]);
         $got = $statement->fetchColumn();
@@ -95,6 +100,16 @@ final class PreviewBuildLock
         }
     }
 
+    /**
+     * Where the build writes on a server database: the lock's own session, never replaced, so a
+     * build whose lock session ended can write nothing more (review, orm#157). Null on a file
+     * database, whose flock only its process's end lets go.
+     */
+    public function writePool(): ?PinnedConnectionPool
+    {
+        return $this->session !== null ? ($this->pinned ??= new PinnedConnectionPool($this->session)) : null;
+    }
+
     /** A lock name is server-wide and at most 64 characters: the database's, hashed. */
     private static function lockName(string $database): string
     {
@@ -107,6 +122,7 @@ final class PreviewBuildLock
         if ($this->holder !== null && $this->session !== null) {
             $this->holder->getPool()->push($this->session);
         }
+        $this->pinned?->close();
         $this->session = null;
         $this->holder?->shutdown();
         $this->holder = null;
