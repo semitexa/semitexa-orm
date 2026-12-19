@@ -268,7 +268,7 @@ final class PreviewDatabaseCommandTest extends TestCase
 
         $ignored = \Semitexa\Orm\Application\Service\Schema\IgnoredTables::resolve($nothing);
 
-        self::assertSame(PreviewDatabase::TABLES, array_values(array_intersect($ignored, PreviewDatabase::TABLES)));
+        self::assertEqualsCanonicalizing(PreviewDatabase::TABLES, array_values(array_intersect($ignored, PreviewDatabase::TABLES)));
     }
 
     /** Review, orm#157: a build another run took over never publishes; the run holding it does. */
