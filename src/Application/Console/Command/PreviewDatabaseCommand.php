@@ -15,6 +15,8 @@ use Semitexa\Orm\Application\Service\Connection\ConnectionRegistry;
 use Semitexa\Orm\Application\Service\Preview\PinnedConnectionPool;
 use Semitexa\Orm\Application\Service\Preview\PreviewBuildLock;
 use Semitexa\Orm\Application\Service\Preview\PreviewDatabase;
+use Semitexa\Orm\Application\Service\Schema\IgnoredTables;
+use Semitexa\Orm\Application\Service\Schema\SchemaComparator;
 use Semitexa\Orm\Application\Service\Sync\AuditLogger;
 use Semitexa\Orm\Application\Service\Sync\SchemaReset;
 use Semitexa\Orm\Application\Service\Sync\SchemaSyncLock;
@@ -168,12 +170,19 @@ final class PreviewDatabaseCommand extends BaseCommand
     private function syncSeedAndMarkOn(MysqlAdapter $writer, PinnedConnectionPool $pinned, OrmManager $orm, string $token, SymfonyStyle $io): int
     {
         try {
-            $diff = $orm->getSchemaComparator()->compare($orm->getSchemaCollector()->collect());
-            $executed = [];
-            if (!$diff->isEmpty()) {
+            // Compared under the schema lock, as orm:sync compares, so a sync that ran meanwhile is
+            // seen and its DDL not run twice; the lock, the comparison and the DDL all on the lock's
+            // session, so the build needs no other (review, orm#157).
+            $schema = $orm->getSchemaCollector()->collect();
+            $executed = (new SchemaSyncLock($orm, pool: $pinned))->run(static function () use ($writer, $pinned, $orm, $schema): array {
+                $diff = (new SchemaComparator($writer, $orm->getDatabaseName(), IgnoredTables::resolve($orm->getClassDiscovery())))->compare($schema);
+                if ($diff->isEmpty()) {
+                    return [];
+                }
                 $engine = new SyncEngine($writer, new AuditLogger(ProjectRoot::get() . '/var/migrations/history'), $pinned, 'default');
-                $executed = (new SchemaSyncLock($orm))->run(static fn (): array => $engine->execute($engine->buildPlan($diff)));
-            }
+
+                return $engine->execute($engine->buildPlan($diff));
+            });
             $seeded = (new SeedRunner($writer, $orm->getClassDiscovery(), 'default'))->run();
             PreviewDatabase::mark($writer, $token, new \DateTimeImmutable());
         } catch (\Throwable $e) {

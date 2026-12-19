@@ -10,6 +10,7 @@ use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Orm\Application\Console\Command\PreviewDatabaseCommand;
 use Semitexa\Orm\Application\Service\Connection\ConnectionRegistry;
 use Semitexa\Orm\Application\Service\Preview\PreviewDatabase;
+use Semitexa\Orm\Application\Service\Sync\SchemaSyncLock;
 use Semitexa\Orm\Adapter\MySqlType;
 use Semitexa\Orm\Attribute\Column;
 use Semitexa\Orm\Attribute\FromTable;
@@ -105,6 +106,61 @@ final class PreviewDatabaseCommandMysqlTest extends TestCase
         } finally {
             $reader->shutdown();
         }
+    }
+
+    /**
+     * Review, orm#157: the build needs one session on the database, the one that holds its lock;
+     * a deployment allowed a single connection can still build.
+     */
+    #[Test]
+    public function the_build_holds_one_session_on_its_database(): void
+    {
+        $this->preview = $this->manager(PreviewTakeoverSeedModel::class);
+        $sessions = null;
+        PreviewTakeoverPause::$whileSeeding = function () use (&$sessions): void {
+            $sessions = $this->server->getAdapter()->execute('SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE DB = :db', ['db' => $this->database])->fetchOne();
+        };
+        $tester = self::tester($this->preview);
+
+        self::assertSame(Command::SUCCESS, $tester->execute([]), $tester->getDisplay());
+        self::assertSame(['n' => 1], $sessions, 'the lock session alone');
+    }
+
+    /**
+     * Review, orm#157: the build compares the schema under the schema lock, as orm:sync does. A sync
+     * that holds the lock and creates a table meanwhile is seen, and its DDL is not run again.
+     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\RequiresPhpExtension('pcntl')]
+    public function a_sync_that_ran_while_the_build_waited_for_the_schema_lock_is_seen(): void
+    {
+        $this->preview = $this->manager(BookedNightResourceModel::class);
+        $pair = stream_socket_pair(\STREAM_PF_UNIX, \STREAM_SOCK_STREAM, \STREAM_IPPROTO_IP);
+        self::assertIsArray($pair);
+        $child = pcntl_fork();
+        if ($child === -1) {
+            self::fail('could not fork the other sync');
+        }
+        if ($child === 0) {
+            // Another orm:sync: holds the schema lock, then creates the table once the build reset.
+            $sync = $this->manager(BookedNightResourceModel::class);
+            $session = $sync->getPool()->pop();
+            $session->query("SELECT GET_LOCK('" . SchemaSyncLock::lockName($this->database) . "', 10)");
+            fwrite($pair[1], 'locked');
+            usleep(1_500_000);
+            $engine = $sync->getSyncEngine();
+            $engine->execute($engine->buildPlan($sync->getSchemaComparator()->compare($sync->getSchemaCollector()->collect())));
+            $session->query("SELECT RELEASE_LOCK('" . SchemaSyncLock::lockName($this->database) . "')");
+            posix_kill(posix_getpid(), \SIGKILL); // no shutdown: the parent's connections are not this process's to close
+        }
+        self::assertSame('locked', fread($pair[0], 6));
+        $tester = self::tester($this->preview);
+
+        $result = $tester->execute([]);
+        pcntl_waitpid($child, $status);
+
+        self::assertSame(Command::SUCCESS, $result, $tester->getDisplay());
+        self::assertStringContainsString('built from the schema (0 operation(s))', preg_replace('/\s+/', ' ', $tester->getDisplay()) ?? '');
     }
 
     /** A manager for the test's own database, finding only $model. */
