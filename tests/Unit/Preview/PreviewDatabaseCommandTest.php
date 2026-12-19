@@ -255,6 +255,22 @@ final class PreviewDatabaseCommandTest extends TestCase
         self::assertTrue(PreviewDatabase::mayBuildOn($adapter, $this->tables()));
     }
 
+    /** Review, orm#157: the tables orm owns are left alone by every comparison, whatever discovery lists. */
+    #[Test]
+    public function the_preview_tables_are_ignored_even_when_discovery_lists_nothing(): void
+    {
+        $nothing = new class () extends \Semitexa\Core\Discovery\ClassDiscovery {
+            public function findClassesWithAttribute(string $attributeClass): array
+            {
+                return [];
+            }
+        };
+
+        $ignored = \Semitexa\Orm\Application\Service\Schema\IgnoredTables::resolve($nothing);
+
+        self::assertSame(PreviewDatabase::TABLES, array_values(array_intersect($ignored, PreviewDatabase::TABLES)));
+    }
+
     /** Review, orm#157: a build another run took over never publishes; the run holding it does. */
     #[Test]
     public function only_the_build_holding_the_database_marks_it(): void
@@ -270,6 +286,9 @@ final class PreviewDatabaseCommandTest extends TestCase
             self::assertSame('another preview:database run took this database over; that run marks it when it is done', $e->getMessage());
         }
         self::assertFalse(PreviewDatabase::isMarked($adapter, $this->tables()), 'not served while the second build runs');
+        // Nor by a worker that reads the mark alone: the refused mark left none (review, orm#157).
+        // verify:accept-test-change no row is the claim: a refused mark leaves the marker table empty
+        self::assertSame([], $adapter->execute('SELECT built_at FROM ' . PreviewDatabase::MARKER_TABLE)->fetchAll());
 
         PreviewDatabase::mark($adapter, $second, new \DateTimeImmutable());
         self::assertTrue(PreviewDatabase::isMarked($adapter, $this->tables()));

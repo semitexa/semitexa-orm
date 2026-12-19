@@ -91,10 +91,25 @@ final class PreviewDatabase
     public static function mark(DatabaseAdapterInterface $adapter, string $token, \DateTimeImmutable $at): void
     {
         $adapter->execute('CREATE TABLE IF NOT EXISTS ' . self::MARKER_TABLE . ' (built_at VARCHAR(32) NOT NULL)');
-        $adapter->execute('DELETE FROM ' . self::MARKER_TABLE);
-        $adapter->execute('INSERT INTO ' . self::MARKER_TABLE . ' (built_at) VALUES (:at)', ['at' => $at->format(DATE_ATOM)]);
-        if ($adapter->execute('DELETE FROM ' . self::BUILD_TABLE . ' WHERE owner = :owner', ['owner' => $token])->rowCount === 0) {
-            throw new \RuntimeException('another preview:database run took this database over; that run marks it when it is done');
+        // One transaction: the build's row goes and the mark comes together. A worker that reads
+        // only the mark (a release before the build row) and one that reads both never disagree,
+        // however the build stops (review, orm#157). The DDL above commits on its own, so it is
+        // outside; on the build's session (MySQL) or its file (SQLite), so all of it on one.
+        $adapter->execute('BEGIN');
+        try {
+            if ($adapter->execute('DELETE FROM ' . self::BUILD_TABLE . ' WHERE owner = :owner', ['owner' => $token])->rowCount === 0) {
+                throw new \RuntimeException('another preview:database run took this database over; that run marks it when it is done');
+            }
+            $adapter->execute('DELETE FROM ' . self::MARKER_TABLE);
+            $adapter->execute('INSERT INTO ' . self::MARKER_TABLE . ' (built_at) VALUES (:at)', ['at' => $at->format(DATE_ATOM)]);
+            $adapter->execute('COMMIT');
+        } catch (\Throwable $e) {
+            try {
+                $adapter->execute('ROLLBACK');
+            } catch (\Throwable) {
+                // A session that died took its transaction with it.
+            }
+            throw $e;
         }
     }
 

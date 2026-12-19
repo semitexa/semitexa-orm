@@ -36,8 +36,14 @@ final class PreviewDatabaseCommandMysqlTest extends TestCase
     private string $database = '';
     private string|false $appEnv = false;
 
+    private ?\Closure $pause = null;
+    private string $seed = '';
+
     protected function setUp(): void
     {
+        // The fixture's static state, as this test found it, is put back after it.
+        $this->pause = PreviewTakeoverPause::$whileSeeding;
+        $this->seed = PreviewTakeoverPause::$seed;
         $this->server = self::mysqlOrm('the build writes through a MySQL lock session');
         $this->database = 'preview_build_' . bin2hex(random_bytes(4));
         $this->server->getAdapter()->execute("CREATE DATABASE `{$this->database}`");
@@ -46,7 +52,8 @@ final class PreviewDatabaseCommandMysqlTest extends TestCase
 
     protected function tearDown(): void
     {
-        PreviewTakeoverPause::$whileSeeding = null;
+        PreviewTakeoverPause::$whileSeeding = $this->pause;
+        PreviewTakeoverPause::$seed = $this->seed;
         putenv($this->appEnv === false ? 'APP_ENV' : 'APP_ENV=' . $this->appEnv);
         $this->preview?->shutdown();
         if ($this->database !== '') {
@@ -147,7 +154,15 @@ final class PreviewDatabaseCommandMysqlTest extends TestCase
             $session = $sync->getPool()->pop();
             $session->query("SELECT GET_LOCK('" . SchemaSyncLock::lockName($this->database) . "', 10)");
             fwrite($pair[1], 'locked');
-            usleep(1_500_000);
+            // Until the build has reset and waits for this lock: its session is then in GET_LOCK.
+            $waiting = $session->prepare("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE 'SELECT GET_LOCK%'");
+            for ($tries = 0; $tries < 300; $tries++) {
+                $waiting->execute();
+                if ((string) $waiting->fetchColumn() !== '0') {
+                    break;
+                }
+                usleep(50_000);
+            }
             $engine = $sync->getSyncEngine();
             $engine->execute($engine->buildPlan($sync->getSchemaComparator()->compare($sync->getSchemaCollector()->collect())));
             $session->query("SELECT RELEASE_LOCK('" . SchemaSyncLock::lockName($this->database) . "')");

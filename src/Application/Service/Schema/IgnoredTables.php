@@ -34,6 +34,12 @@ final class IgnoredTables
         foreach (self::selfManaged($discovery) as $table) {
             $tables[] = $table;
         }
+        // The tables orm owns itself, whatever discovery finds: a discovery that does not list
+        // PreviewDatabase would let a sync retire the row an interrupted build is recovered by
+        // (review, orm#157).
+        foreach (PreviewDatabase::TABLES as $table) {
+            $tables[] = $table;
+        }
 
         return array_values(array_unique(array_filter(
             $tables,
