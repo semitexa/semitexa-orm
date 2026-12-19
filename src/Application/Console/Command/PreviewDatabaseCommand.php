@@ -80,10 +80,12 @@ final class PreviewDatabaseCommand extends BaseCommand
 
             return Command::FAILURE;
         }
-        // The mark goes first: SchemaReset drops in name order, and a table before it gone with
-        // the mark still readable is a half-reset database a server would serve (review, orm#156).
-        PreviewDatabase::withdraw($orm->getAdapter());
-        $dropped = $reset->dropAll();
+        // The mark turns to building first: SchemaReset drops in name order, and a table gone with
+        // the mark still saying built is a half-reset database a server would serve (review,
+        // orm#156). Kept through the reset, so a build stopped anywhere from here is retried by the
+        // next run (tk-preview-build-recoverable-after-interruption).
+        PreviewDatabase::startBuilding($orm->getAdapter());
+        $dropped = $reset->dropAll(keep: [PreviewDatabase::MARKER_TABLE]);
         $io->text(sprintf('Dropped %d table(s) from %s.', count($dropped), $orm->getDatabaseName()));
         $orm->shutdown();
 
@@ -91,13 +93,13 @@ final class PreviewDatabaseCommand extends BaseCommand
         foreach (['orm:sync' => ['--connection' => 'default'], 'orm:seed' => []] as $step => $arguments) {
             $result = $application->find($step)->run(new ArrayInput($arguments), $output);
             if ($result !== Command::SUCCESS) {
-                $io->error(sprintf('%s failed; the database is not marked as a preview\'s, so run preview:database again on an empty one.', $step));
+                $io->error(sprintf('%s failed; the database is marked as building, so it is not served; run preview:database again to rebuild it.', $step));
 
                 return $result;
             }
         }
 
-        // Marked last: a build that stopped half-way leaves tables and no mark, and is refused.
+        // Marked built last: a build that stopped half-way is still building, never served.
         PreviewDatabase::mark($orm->getAdapter(), new \DateTimeImmutable());
         $orm->shutdown();
         $io->success(sprintf('Preview database %s built from the schema and the seeds.', $orm->getDatabaseName()));
