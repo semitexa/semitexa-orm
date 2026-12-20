@@ -37,7 +37,7 @@ trait RequiresDatabase
     }
 
     /**
-     * The variable OrmManager::resolveDbHost() connects with, and its value.
+     * The variable OrmManager::resolveDbEndpoint() connects with, and its value.
      *
      * @return array{string, ?string}
      */

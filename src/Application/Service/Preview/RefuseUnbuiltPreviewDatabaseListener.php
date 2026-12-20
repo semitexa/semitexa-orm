@@ -22,7 +22,7 @@ use Semitexa\Orm\Application\Service\Sync\SchemaReset;
  * there every route answers 503 with a Retry-After, naming the command; the worker keeps
  * running, so the preview serves once the build is done, with no restart and no crash loop.
  * The answer is asked again every few seconds (PreviewDatabaseGate), so a rebuild, which
- * withdraws the mark first, stops this worker serving too.
+ * turns the mark to building first, stops this worker serving too.
  *
  * First in the pipeline (before authorization at 0), so no listener reads the database first.
  * Outside APP_ENV preview it does nothing and asks nothing.
@@ -41,7 +41,7 @@ final class RefuseUnbuiltPreviewDatabaseListener implements PipelineListenerInte
     public function handle(RequestPipelineContext $context): void
     {
         // A live region's re-run is asked too: it reads the same database, and a rebuild may
-        // have withdrawn the mark since the request was admitted (review, orm#156). The answer
+        // have turned the mark to building since the request was admitted (review, orm#156). The answer
         // is held per worker, so this adds no query.
         // The same APP_ENV preview:database reads (see there for why not SandboxGuard).
         if (strtolower(trim((string) Environment::getEnvValue('APP_ENV', ''))) !== PreviewDatabaseCommand::PREVIEW) {

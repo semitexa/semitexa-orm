@@ -57,11 +57,12 @@ final class SchemaReset
      * the switch on one session. So the drops go in passes, and a pass that
      * drops nothing ends it with the last error: no table is silently left.
      *
+     * @param list<string> $keep tables left in place (preview:database keeps its own mark)
      * @return list<string> the tables dropped
      */
-    public function dropAll(): array
+    public function dropAll(array $keep = []): array
     {
-        $tables = $this->tables();
+        $tables = array_values(array_diff($this->tables(), $keep));
         if ($tables === []) {
             return [];
         }
