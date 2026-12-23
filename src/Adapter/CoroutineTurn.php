@@ -78,6 +78,12 @@ final class CoroutineTurn
         }
     }
 
+    /** Whether another coroutine has the turn. */
+    public function isAnothers(): bool
+    {
+        return $this->holder !== 0 && $this->holder !== self::coroutine();
+    }
+
     /** Whether this coroutine has the turn. */
     public function isMine(): bool
     {

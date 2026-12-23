@@ -317,7 +317,11 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
      */
     public function inTransaction(): bool
     {
-        return (!$this->ownBegin || $this->turn->isMine()) && $this->getConnection()->inTransaction();
+        if ($this->turn->isAnothers() && SharedTestTransaction::for($this->connectionName, 'sqlite') === null) {
+            return false;
+        }
+
+        return $this->getConnection()->inTransaction();
     }
 
     /**

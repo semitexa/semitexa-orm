@@ -273,6 +273,37 @@ final class SqliteWriteBesideATransactionTest extends TestCase
         self::assertSame(['mine', 'not mine', 'in time', ['B']], $log);
     }
 
+    /**
+     * Review, orm#158: in memory run() is on the shared connection, and SyncEngine beside it took
+     * that transaction for its own: its DDL ran in none, and what ran before a failure stayed.
+     */
+    #[Test]
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function a_transaction_of_another_coroutine_is_not_the_callers(bool $memory): void
+    {
+        $log = [];
+        $orm = $this->orm($memory);
+        Coroutine\run(static function () use ($orm, &$log): void {
+            $db = $orm->getAdapter();
+            self::assertInstanceOf(SqliteAdapter::class, $db);
+            $db->execute('CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT)');
+            $orm->getTransactionManager()->run(static function () use ($db, &$log): void {
+                $log['the holder'] = $db->inTransaction();
+                $other = new WaitGroup(1);
+                Coroutine::create(static function () use ($db, $other, &$log): void {
+                    $log['another'] = $db->inTransaction();
+                    $other->done();
+                });
+                $other->wait();
+            });
+            $log['after'] = $db->inTransaction();
+        });
+        $orm->shutdown();
+
+        self::assertSame(['the holder' => true, 'another' => false, 'after' => false], $log);
+    }
+
     /** Review, orm#158: a second connection to a database in memory is another, empty one. */
     #[Test]
     #[TestWith(['sqlite::memory:', true])]
