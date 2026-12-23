@@ -171,14 +171,6 @@ final class ReplicatedWriteGuard
         return null;
     }
 
-    /** $sql without what stands before the statement it is: comments, and the CTEs of a WITH; '' when those cannot be walked. */
-    public static function mainStatement(string $sql): string
-    {
-        $statement = self::withoutLeadingComments($sql);
-
-        return preg_match('/^WITH\b/i', $statement) === 1 ? self::afterCtes($statement) ?? '' : $statement;
-    }
-
     /**
      * The main statement of `WITH [RECURSIVE] name [(cols)] AS [[NOT] MATERIALIZED] (…) [, …] main`,
      * or null when the CTE list cannot be walked.

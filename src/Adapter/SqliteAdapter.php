@@ -69,7 +69,7 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
     /** Whether a second connection would open another, empty database instead of this one. */
     private function isPrivateDatabase(): bool
     {
-        return $this->dsn === 'sqlite:' || str_contains($this->dsn, ':memory:') || str_contains($this->dsn, 'mode=memory');
+        return preg_match('/^sqlite:(?:$|:memory:|file::memory:|file:[^?]*\?(?:.*&)?mode=memory(?:&|$))/', $this->dsn) === 1;
     }
 
     /**
@@ -79,7 +79,7 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
      */
     private function inTurn(string $sql, callable $statement): QueryResult
     {
-        if ($this->turn->isMine() || preg_match('/^(?:SELECT|EXPLAIN)\b/i', ReplicatedWriteGuard::mainStatement($sql)) === 1) {
+        if ($this->turn->isMine() || self::onlyReads($sql)) {
             return $statement();
         }
         $this->turn->take();
@@ -88,6 +88,18 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
         } finally {
             $this->turn->give();
         }
+    }
+
+    /**
+     * A WITH reads unless it names a write anywhere: which statement follows its CTEs is not parsed,
+     * so one that only mentions `delete` waits its turn, and no write is taken for a read.
+     */
+    private static function onlyReads(string $sql): bool
+    {
+        $statement = preg_replace('~^(?:\s+|/\*.*?\*/|--[^\n]*(?:\n|$))+~s', '', $sql) ?? $sql;
+
+        return preg_match('/^(?:SELECT|EXPLAIN)\b/i', $statement) === 1
+            || (preg_match('/^WITH\b/i', $statement) === 1 && preg_match('/\b(?:INSERT|UPDATE|DELETE|REPLACE(?!\s*\())\b/i', $statement) !== 1);
     }
 
     public function supports(ServerCapability $capability): bool

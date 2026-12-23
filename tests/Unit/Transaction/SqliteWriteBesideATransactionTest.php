@@ -117,7 +117,13 @@ final class SqliteWriteBesideATransactionTest extends TestCase
         yield 'a read' => ['SELECT who FROM t', true];
         yield 'a read with a CTE' => ['WITH x AS (SELECT who FROM t) SELECT who FROM x', true];
         yield 'a read after a comment' => ["/* list */ -- all\n SELECT who FROM t", true];
-        yield 'a read naming a write' => ["WITH x AS (SELECT 'delete' AS who) SELECT who FROM x", true];
+        yield 'a read whose CTE has a quoted name' => ['WITH [x] AS (SELECT who FROM t) SELECT who FROM [x]', true];
+        yield 'a read whose CTE has a name in letters of its own' => ['WITH café AS (SELECT who FROM t) SELECT who FROM café', true];
+        yield 'a read of a column named after a write' => ["WITH x AS (SELECT who, 'today' AS updated_at FROM t) SELECT who FROM x WHERE updated_at <> ''", true];
+        yield 'a read that calls replace()' => ["WITH x AS (SELECT replace(who, 'a', 'b') AS who FROM t) SELECT who FROM x", true];
+        yield 'a read naming a write waits, to be sure' => ["WITH x AS (SELECT 'delete' AS who) SELECT who FROM x", false];
+        yield 'a write behind a bracket' => ["WITH x AS (SELECT 'B' AS [) SELECT]) INSERT INTO t (who) SELECT * FROM x", false];
+        yield 'a replace with a CTE' => ["WITH x AS (SELECT 'B' AS who) REPLACE INTO t (who) SELECT who FROM x", false];
         yield 'a write with a CTE' => ["WITH x AS (SELECT 'B' AS who) INSERT INTO t (who) SELECT who FROM x", false];
         yield 'a write after a comment' => ["/* SELECT */ DELETE FROM t", false];
     }
@@ -155,7 +161,8 @@ final class SqliteWriteBesideATransactionTest extends TestCase
     private function orm(bool $memory): OrmManager
     {
         if (!$memory) {
-            $this->file = sys_get_temp_dir() . '/orm-turn-' . bin2hex(random_bytes(6)) . '.sqlite';
+            // A name is no mode (review, orm#158): this one is a file for all it says.
+            $this->file = sys_get_temp_dir() . '/orm-turn-mode=memory-' . bin2hex(random_bytes(6)) . '.sqlite';
         }
 
         return new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqlitePath: $memory ? null : $this->file, sqliteMemory: $memory));
