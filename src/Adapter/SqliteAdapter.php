@@ -101,6 +101,7 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
         if (self::onlyReads($sql)) {
             return $statement();
         }
+        $this->giveTurnOfEndedBegin();
         $this->turn->take();
         // One open already (a test's, shared) is not this statement's.
         $openBefore = true;
@@ -134,12 +135,15 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
         return true;
     }
 
-    /** Ended through the adapter, or on getPdo() where no statement here saw it. */
+    /**
+     * Ended through the adapter, or on getPdo() where no statement here saw it: then the next
+     * coroutine to ask gives the turn back. One already waiting is not woken by that.
+     */
     private function giveTurnOfEndedBegin(): void
     {
-        if ($this->ownBegin && $this->turn->isMine() && !$this->getConnection()->inTransaction()) {
+        if ($this->ownBegin && !$this->getConnection()->inTransaction()) {
             $this->ownBegin = false;
-            $this->turn->give();
+            $this->turn->end();
         }
     }
 
@@ -306,10 +310,14 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
         return '0';
     }
 
-    /** Whether the connection is inside a transaction (pdo_sqlite also reports a raw BEGIN). */
+    /**
+     * Whether the caller is inside a transaction (pdo_sqlite also reports a raw BEGIN). One another
+     * coroutine began on this connection is not the caller's: SyncEngine took it for its own
+     * boundary, waited for its end and then ran its DDL in none.
+     */
     public function inTransaction(): bool
     {
-        return $this->getConnection()->inTransaction();
+        return (!$this->ownBegin || $this->turn->isMine()) && $this->getConnection()->inTransaction();
     }
 
     /**

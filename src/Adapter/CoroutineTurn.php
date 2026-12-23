@@ -69,6 +69,15 @@ final class CoroutineTurn
         }
     }
 
+    /** Give it back whoever has it: what it was kept for is over. */
+    public function end(): void
+    {
+        if ($this->holder !== 0) {
+            $this->holder = 0;
+            $this->token?->push(true);
+        }
+    }
+
     /** Whether this coroutine has the turn. */
     public function isMine(): bool
     {

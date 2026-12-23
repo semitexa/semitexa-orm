@@ -235,6 +235,44 @@ final class SqliteWriteBesideATransactionTest extends TestCase
         ], $log);
     }
 
+    /** Review, orm#158: the owner waits for a writer after ending its BEGIN where the adapter does not see it. */
+    #[Test]
+    public function a_begin_ended_on_the_pdo_holds_no_one_up(): void
+    {
+        $log = [];
+        $orm = $this->orm(false);
+        Coroutine\run(static function () use ($orm, &$log): void {
+            $db = $orm->getAdapter();
+            self::assertInstanceOf(SqliteAdapter::class, $db);
+            $db->execute('CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT)');
+            $db->execute('BEGIN');
+            $log[] = $db->inTransaction() ? 'mine' : 'none';
+            $other = new WaitGroup(1);
+            Coroutine::create(static function () use ($db, $other, &$log): void {
+                $log[] = $db->inTransaction() ? 'mine too' : 'not mine';
+                $other->done();
+            });
+            $other->wait();
+            $db->getPdo()->commit();
+            $other = new WaitGroup(1);
+            $start = microtime(true);
+            Coroutine::create(static function () use ($db, $other, &$log): void {
+                try {
+                    $db->execute("INSERT INTO t (who) VALUES ('B')");
+                } catch (\Throwable $e) {
+                    $log[] = $e::class;
+                }
+                $other->done();
+            });
+            $other->wait();
+            $log[] = microtime(true) - $start < 5.0 ? 'in time' : 'late';
+            $log[] = self::who($db->query('SELECT who FROM t'));
+        });
+        $orm->shutdown();
+
+        self::assertSame(['mine', 'not mine', 'in time', ['B']], $log);
+    }
+
     /** Review, orm#158: a second connection to a database in memory is another, empty one. */
     #[Test]
     #[TestWith(['sqlite::memory:', true])]
