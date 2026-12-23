@@ -155,13 +155,12 @@ class OrmManager
         QueryRecorder::stop();
     }
 
+    /** A driver without a pool (SQLite) answers one that refuses pop(): the container binds it whatever the driver is. */
     public function getPool(): ConnectionPoolInterface
     {
         if ($this->pool === null) {
-            $driver = $this->resolveDriver();
-
-            if (!DialectResolver::forDriver($driver)->usesConnectionPool()) {
-                throw new \LogicException('getPool() is not applicable for SQLite adapter. Use getAdapter() directly.');
+            if (!DialectResolver::forDriver($this->resolveDriver())->usesConnectionPool()) {
+                return new NullConnectionPool();
             }
 
             return $this->pool = $this->createPool();

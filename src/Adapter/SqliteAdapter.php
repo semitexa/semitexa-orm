@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Adapter;
 
+use Semitexa\Core\Log\FallbackErrorLogger;
 use Semitexa\Orm\Application\Service\Persistence\ReplicatedWriteGuard;
 use Semitexa\Orm\Application\Service\Transaction\SharedTestTransaction;
+use Swoole\Coroutine;
 /**
  * SQLite database adapter.
  *
@@ -16,9 +18,13 @@ use Semitexa\Orm\Application\Service\Transaction\SharedTestTransaction;
  * - No connection pooling needed (single file, no network)
  * - Foreign keys must be explicitly enabled per connection
  * - SQLite version detection via sqlite_version()
- * - Simpler execution model (no Swoole coroutine concerns)
+ * - One writer at a time. The coroutines of a worker take turns ({@see CoroutineTurn}): a plain
+ *   write made while another coroutine's transaction was open joined it on the one connection,
+ *   and was undone by its rollback after its own caller had been told it was stored. In a
+ *   coroutine a transaction on a file has a connection of its own, so plain reads see only what
+ *   is committed. An in-memory database has one connection, and there they see it all.
  */
-class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, HoldsOneConnectionInterface, ReportsOpenTransactionInterface
+class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, TakesTurnsToWriteInterface, ReportsOpenTransactionInterface
 {
     public function dialect(): SqlDialect
     {
@@ -27,6 +33,14 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
 
     private string $serverVersion = '';
     private ?\PDO $connection = null;
+    private ?\PDO $transactionConnection = null;
+    private readonly CoroutineTurn $turn;
+
+    /** The turn is kept for a transaction begun by a BEGIN sent as a statement (inTurn()). */
+    private bool $ownBegin = false;
+
+    /** The coroutine at whose end abandonOwnBegin() already runs. */
+    private int $deferredIn = 0;
 
     /**
      * @param string $dsn SQLite DSN (e.g. "sqlite:/path/to/db.sqlite" or "sqlite::memory:")
@@ -38,6 +52,133 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
         private readonly array $options = [],
         private readonly string $connectionName = ReplicatedWriteGuard::DEFAULT_CONNECTION,
     ) {
+        $this->turn = new CoroutineTurn($connectionName);
+    }
+
+    public function writeTurn(): CoroutineTurn
+    {
+        $this->giveTurnOfEndedBegin();
+
+        return $this->turn;
+    }
+
+    /**
+     * A coroutine's transaction has a connection of its own to a file, as it has from a pool: what
+     * was set on another one (a TEMP table, a PRAGMA, a function) is not there. Make it in run().
+     */
+    public function transactionPdo(): \PDO
+    {
+        $shared = SharedTestTransaction::for($this->connectionName, 'sqlite')?->connection;
+        if ($shared !== null || !$this->turn->isMine() || $this->isPrivateDatabase()) {
+            return $this->getPdo();
+        }
+
+        return $this->transactionConnection ??= $this->createConnection();
+    }
+
+    /** Whether a second connection would open another, empty database instead of this one. */
+    private function isPrivateDatabase(): bool
+    {
+        return preg_match('/^sqlite:(?:$|:memory:|file::memory:|file:[^?#]*\?(?:[^#]*&)?mode=memory(?:[&#]|$))/', $this->dsn) === 1;
+    }
+
+    /**
+     * Run one statement in its turn. A read waits for nobody, and neither does the holder.
+     * A BEGIN sent as a statement keeps the turn until its transaction is over: given back after
+     * each statement, the next in line wrote inside it, and lost that to its ROLLBACK.
+     *
+     * @param callable(): QueryResult $statement
+     */
+    private function inTurn(string $sql, callable $statement): QueryResult
+    {
+        if ($this->turn->isMine()) {
+            try {
+                return $statement();
+            } finally {
+                $this->giveTurnOfEndedBegin();
+            }
+        }
+        if (self::onlyReads($sql)) {
+            return $statement();
+        }
+        $this->giveTurnOfEndedBegin();
+        $this->turn->take();
+        // One open already (a test's, shared) is not this statement's.
+        $openBefore = true;
+        try {
+            $openBefore = $this->getConnection()->inTransaction();
+
+            return $statement();
+        } finally {
+            if ($openBefore || !$this->keepsTurnForItsBegin()) {
+                $this->turn->give();
+            }
+        }
+    }
+
+    private function keepsTurnForItsBegin(): bool
+    {
+        if (!$this->turn->isMine() || !$this->getConnection()->inTransaction()) {
+            return false;
+        }
+        $this->ownBegin = true;
+        $cid = Coroutine::getCid();
+        if (is_int($cid) && $this->deferredIn !== $cid) {
+            $this->deferredIn = $cid;
+            // Weakly: a coroutine that lives on must not keep an adapter shut down since open.
+            $adapter = \WeakReference::create($this);
+            Coroutine::defer(static function () use ($adapter): void {
+                $adapter->get()?->abandonOwnBegin();
+            });
+        }
+
+        return true;
+    }
+
+    /**
+     * Ended through the adapter, or on getPdo() where no statement here saw it: then the next
+     * coroutine to ask gives the turn back. One already waiting is not woken by that.
+     */
+    private function giveTurnOfEndedBegin(): void
+    {
+        if ($this->ownBegin && !$this->getConnection()->inTransaction()) {
+            $this->ownBegin = false;
+            $this->turn->end();
+        }
+    }
+
+    /**
+     * A coroutine that ends without ending its transaction would keep every writer waiting.
+     * Runs in a defer, where a throw would end the worker.
+     */
+    private function abandonOwnBegin(): void
+    {
+        if (!$this->ownBegin || !$this->turn->isMine()) {
+            return;
+        }
+        try {
+            if ($this->getConnection()->inTransaction()) {
+                $this->getConnection()->rollBack();
+            }
+        } catch (\Throwable $e) {
+            FallbackErrorLogger::log('A SQLite transaction its coroutine left open could not be rolled back', ['error' => $e->getMessage()]);
+        } finally {
+            $this->ownBegin = false;
+            $this->turn->give();
+        }
+    }
+
+    /**
+     * A WITH reads unless it names a write anywhere: which statement follows its CTEs is not parsed,
+     * so one that only mentions `delete` waits its turn, and no write is taken for a read. Of the
+     * PRAGMAs only those that describe the schema read for certain.
+     */
+    private static function onlyReads(string $sql): bool
+    {
+        $statement = preg_replace('~^(?:\s+|/\*.*?\*/|--[^\n]*(?:\n|$))+~s', '', $sql) ?? $sql;
+
+        return preg_match('/^(?:(?:SELECT|EXPLAIN)\b|PRAGMA\s+(?:\w+\.)?(?:table_x?info|index_x?info|index_list|foreign_key_list)\s*\()/i', $statement) === 1
+            || (preg_match('/^WITH\b/i', $statement) === 1 && preg_match('/\b(?:INSERT|UPDATE|DELETE|REPLACE(?!\s*\())\b/i', $statement) !== 1);
     }
 
     public function supports(ServerCapability $capability): bool
@@ -63,12 +204,12 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
         // rather than living inside it so the original body keeps its own
         // early returns.
         if (!QueryRecorder::isRecording() && SlowQueryLog::thresholdMs() <= 0) {
-            return $this->classified(fn (): QueryResult => $this->executeRecorded($sql, $params));
+            return $this->classified(fn (): QueryResult => $this->inTurn($sql, fn (): QueryResult => $this->executeRecorded($sql, $params)));
         }
 
         $start = hrtime(true);
         try {
-            return $this->classified(fn (): QueryResult => $this->executeRecorded($sql, $params));
+            return $this->classified(fn (): QueryResult => $this->inTurn($sql, fn (): QueryResult => $this->executeRecorded($sql, $params)));
         } finally {
             $milliseconds = (hrtime(true) - $start) / 1_000_000;
             if (QueryRecorder::isRecording()) {
@@ -83,12 +224,12 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
         ReplicatedWriteGuard::check($sql, $this->connectionName);
 
         if (!QueryRecorder::isRecording() && SlowQueryLog::thresholdMs() <= 0) {
-            return $this->classified(fn (): QueryResult => $this->queryRecorded($sql));
+            return $this->classified(fn (): QueryResult => $this->inTurn($sql, fn (): QueryResult => $this->queryRecorded($sql)));
         }
 
         $start = hrtime(true);
         try {
-            return $this->classified(fn (): QueryResult => $this->queryRecorded($sql));
+            return $this->classified(fn (): QueryResult => $this->inTurn($sql, fn (): QueryResult => $this->queryRecorded($sql)));
         } finally {
             $milliseconds = (hrtime(true) - $start) / 1_000_000;
             if (QueryRecorder::isRecording()) {
@@ -169,14 +310,25 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
         return '0';
     }
 
-    /** Whether the connection is inside a transaction (pdo_sqlite also reports a raw BEGIN). */
+    /**
+     * Whether the caller is inside a transaction (pdo_sqlite also reports a raw BEGIN). One another
+     * coroutine began on this connection is not the caller's: SyncEngine took it for its own
+     * boundary, waited for its end and then ran its DDL in none.
+     */
     public function inTransaction(): bool
     {
+        if ($this->turn->isAnothers() && SharedTestTransaction::for($this->connectionName, 'sqlite') === null) {
+            return false;
+        }
+
         return $this->getConnection()->inTransaction();
     }
 
     /**
      * Get the underlying PDO connection (useful for transactions).
+     *
+     * It takes no turn: a write on it beside another coroutine's transaction waits for the file's
+     * lock with the whole worker. Write through execute() or TransactionManager::run().
      */
     public function getPdo(): \PDO
     {
@@ -190,6 +342,11 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
         $shared = SharedTestTransaction::for($this->connectionName, 'sqlite')?->connection;
         if ($shared !== null) {
             return $shared;
+        }
+
+        // Work that asks the adapter itself inside its own transaction stays in it.
+        if ($this->transactionConnection !== null && $this->turn->isMine() && $this->transactionConnection->inTransaction()) {
+            return $this->transactionConnection;
         }
 
         if ($this->connection === null) {

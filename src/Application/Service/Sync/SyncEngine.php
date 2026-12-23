@@ -546,13 +546,13 @@ class SyncEngine
         $auto = '';
         if ($col->isPrimaryKey && $col->pkStrategy === 'auto') {
             if ($isSqlite && $this->isSqliteAutoIncrementPrimaryKey($col)) {
-                // SQLite: INTEGER PRIMARY KEY auto-increments implicitly
-                // Type is already INTEGER from sqlType()
+                // SQLite takes AUTOINCREMENT on a column declared INTEGER and on no other
+                // spelling: BIGINT, the usual key of a MySQL model, failed the whole sync.
                 $auto = ' PRIMARY KEY AUTOINCREMENT';
                 // In SQLite, we skip the separate PRIMARY KEY clause
                 // and the NULL clause for autoincrement PKs
                 $deprecated = $col->isDeprecated ? " -- " . self::DEPRECATED_COMMENT : '';
-                return SqlIdentifier::quote($col->name, $q) . " {$type}{$auto}{$deprecated}";
+                return SqlIdentifier::quote($col->name, $q) . " INTEGER{$auto}{$deprecated}";
             } elseif ($col->type instanceof MySqlType && in_array($col->type, [MySqlType::Int, MySqlType::Bigint], true)) {
                 $auto = ' AUTO_INCREMENT';
             }

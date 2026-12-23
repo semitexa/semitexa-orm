@@ -10,15 +10,16 @@ use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Orm\Adapter\ConnectionPool;
 use Semitexa\Orm\Adapter\ConnectionPoolInterface;
+use Semitexa\Orm\Adapter\CoroutineTurn;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\DriverErrorClassifier;
 use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Adapter\HoldsOneConnectionInterface;
+use Semitexa\Orm\Adapter\TakesTurnsToWriteInterface;
 use Semitexa\Orm\Exception\ConnectionLostException;
 use Semitexa\Orm\Exception\DeadlockException;
 use Semitexa\Orm\Exception\LockWaitTimeoutException;
 use Semitexa\Orm\Exception\TransactionAbortedException;
-use Semitexa\Orm\Exception\TransactionLockTimeoutException;
 
 class TransactionManager
 {
@@ -48,20 +49,8 @@ class TransactionManager
     private const KEY_DEPTH = 'orm.tx.%s.depth';
     private const KEY_PENDING_EVENTS = 'orm.tx.%s.pendingEvents';
 
-    /**
-     * How long a coroutine waits for the SQLite transaction lock before giving
-     * up. Matches ConnectionPool::DEFAULT_POP_TIMEOUT_SECONDS: a request that
-     * has waited this long to start a transaction is not saved by waiting more.
-     */
-    private const SQLITE_TX_LOCK_TIMEOUT_SECONDS = 10.0;
-
-    /**
-     * One-token lock serialising outer SQLite transactions across the
-     * coroutines of this worker. A plain instance field on purpose — unlike the
-     * transaction state above it is SHARED state, and that is the entire point.
-     * Null until the first transaction runs inside a coroutine.
-     */
-    private ?\Swoole\Coroutine\Channel $sqliteTxMutex = null;
+    /** The turn of an adapter that has none of its own (see runOuterSqlite()); SHARED among coroutines, which is its point. */
+    private ?CoroutineTurn $turn = null;
 
     public function __construct(
         private readonly ConnectionPoolInterface $pool,
@@ -455,7 +444,9 @@ class TransactionManager
      * lock it is — one coroutine's BEGIN..COMMIT completes before the next
      * starts. Nesting is unaffected: a nested run() on this coroutine sees
      * depth >= 1 and takes runNested(), never this method, so the lock is
-     * never re-entered by its own holder.
+     * never re-entered by its own holder. The adapter's own writes take the
+     * same turn, and a transaction on a file runs on a connection of its own
+     * ({@see TakesTurnsToWriteInterface}).
      *
      * @template T
      * @param callable(DatabaseAdapterInterface): T $callback
@@ -474,7 +465,10 @@ class TransactionManager
         $serverVersion = $this->adapter->getServerVersion();
         $begin = DialectResolver::for($this->adapter)->beginWriteTransaction();
 
-        $mutex = $this->acquireSqliteTxMutex();
+        $turn = $this->adapter instanceof TakesTurnsToWriteInterface
+            ? $this->adapter->writeTurn()
+            : $this->turn ??= new CoroutineTurn($this->connectionName);
+        $turn->take();
 
         // Declared before the try so the catch below can tell "the connection
         // never opened" from "it opened and the work failed". getPdo() lazily
@@ -486,7 +480,7 @@ class TransactionManager
         $undo = [];
 
         try {
-            $pdo = $this->adapter->getPdo();
+            $pdo = $this->adapter instanceof TakesTurnsToWriteInterface ? $this->adapter->transactionPdo() : $this->adapter->getPdo();
             $this->setActiveConnection($pdo);
             $this->setDepth(1);
 
@@ -537,11 +531,11 @@ class TransactionManager
             $this->setActiveConnection(null);
             $this->setCurrentAdapter(null);
             $this->setDepth(0);
-            // Released LAST, after this coroutine's state is cleared. push()
+            // Released LAST, after this coroutine's state is cleared. give()
             // can resume a waiter immediately, and letting the next BEGIN start
             // while this transaction's adapter and depth are still published
             // hands it a half-torn-down transaction to reason about.
-            $mutex?->push(true);
+            $turn->give();
             AfterRollback::runAll($undo, $this->connectionName, $committing);
         }
 
@@ -550,53 +544,6 @@ class TransactionManager
         $this->flushPendingEvents();
 
         return $result;
-    }
-
-    /**
-     * Acquire the intra-worker SQLite transaction lock, returning the Channel to
-     * release on — or null when there is no coroutine to interleave with (the
-     * CLI path, where this whole hazard cannot occur and Channel methods are
-     * illegal anyway).
-     *
-     * Lazy-created inside the coroutine: `new Channel(1)` and the seeding
-     * `push()` do not yield, so two coroutines cannot both initialise it, and
-     * the loser parks in `pop()` until the holder pushes the token back.
-     *
-     * The wait is bounded. An unbounded `pop()` would reproduce, one layer up,
-     * the defect ConnectionPool records in DEFAULT_POP_TIMEOUT_SECONDS: a
-     * coroutine parked forever answers no request and says nothing about what
-     * it is waiting for. The realistic way to exhaust this budget is a
-     * transaction opened from a coroutine spawned INSIDE another transaction,
-     * which no amount of waiting resolves — so it fails loudly, naming itself.
-     */
-    private function acquireSqliteTxMutex(): ?\Swoole\Coroutine\Channel
-    {
-        if (!self::inCoroutine()) {
-            return null;
-        }
-
-        if ($this->sqliteTxMutex === null) {
-            $this->sqliteTxMutex = new \Swoole\Coroutine\Channel(1);
-            $this->sqliteTxMutex->push(true);
-        }
-
-        if ($this->sqliteTxMutex->pop(self::SQLITE_TX_LOCK_TIMEOUT_SECONDS) === false) {
-            throw new TransactionLockTimeoutException(sprintf(
-                'Timed out after %.1fs waiting for the SQLite transaction lock on connection "%s". '
-                . 'SQLite shares one connection per worker, so outer transactions are serialised; '
-                . 'a transaction started from a coroutine spawned inside another transaction waits '
-                . 'for a lock its own caller holds and can never obtain it.',
-                self::SQLITE_TX_LOCK_TIMEOUT_SECONDS,
-                $this->connectionName,
-            ));
-        }
-
-        return $this->sqliteTxMutex;
-    }
-
-    private static function inCoroutine(): bool
-    {
-        return class_exists(\Swoole\Coroutine::class, false) && \Swoole\Coroutine::getCid() > 0;
     }
 
     /**
