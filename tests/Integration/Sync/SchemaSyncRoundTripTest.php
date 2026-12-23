@@ -77,6 +77,18 @@ final readonly class SyncRoundTripOrderV2
     ) {}
 }
 
+#[FromTable(name: 'sync_rt_orders')]
+final readonly class SyncRoundTripCounted
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'auto')]
+        #[Column(type: MySqlType::Bigint)]
+        public ?int $id,
+        #[Column(name: 'note', type: MySqlType::Varchar, length: 32)]
+        public string $note,
+    ) {}
+}
+
 /**
  * Migrations end to end (parity matrix: "no model → apply → empty diff test"):
  * a model is collected, compared with the live database, planned and applied —
@@ -107,6 +119,26 @@ final class SchemaSyncRoundTripTest extends TestCase
             self::assertFalse($this->isEmptyForMine($grown), 'a new column and index are a change');
             $this->apply($orm, $driver, SyncRoundTripOrderV2::class);
             self::assertSame([], $this->describe($this->diff($orm, $driver, SyncRoundTripOrderV2::class)), 'after the second apply, nothing is left either');
+        } finally {
+            $orm->getAdapter()->execute('DROP TABLE IF EXISTS sync_rt_orders');
+            $orm->shutdown();
+        }
+    }
+
+    /** The ledger's tables have such a key: with BIGINT ... AUTOINCREMENT no app that has them could sync on SQLite. */
+    #[Test]
+    #[DataProvider('drivers')]
+    public function a_bigint_key_counts_by_itself(string $driver): void
+    {
+        $orm = $this->orm($driver);
+        try {
+            $this->apply($orm, $driver, SyncRoundTripCounted::class);
+            self::assertSame([], $this->describe($this->diff($orm, $driver, SyncRoundTripCounted::class)), 'nothing is left to apply');
+
+            foreach (['a', 'b'] as $note) {
+                $orm->getAdapter()->execute('INSERT INTO sync_rt_orders (note) VALUES (:note)', ['note' => $note]);
+            }
+            self::assertSame(['1', '2'], array_map(static fn (array $row): string => is_scalar($row['id']) ? (string) $row['id'] : '', $orm->getAdapter()->query('SELECT id FROM sync_rt_orders ORDER BY id')->fetchAll()));
         } finally {
             $orm->getAdapter()->execute('DROP TABLE IF EXISTS sync_rt_orders');
             $orm->shutdown();
