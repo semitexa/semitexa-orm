@@ -52,6 +52,10 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
         return $this->turn;
     }
 
+    /**
+     * A coroutine's transaction has a connection of its own to a file, as it has from a pool: what
+     * was set on another one (a TEMP table, a PRAGMA, a function) is not there. Make it in run().
+     */
     public function transactionPdo(): \PDO
     {
         $shared = SharedTestTransaction::for($this->connectionName, 'sqlite')?->connection;
@@ -75,7 +79,7 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
      */
     private function inTurn(string $sql, callable $statement): QueryResult
     {
-        if ($this->turn->isMine() || preg_match('/^\s*(?:SELECT|EXPLAIN)\b/i', $sql) === 1) {
+        if ($this->turn->isMine() || preg_match('/^(?:SELECT|EXPLAIN)\b/i', ReplicatedWriteGuard::mainStatement($sql)) === 1) {
             return $statement();
         }
         $this->turn->take();

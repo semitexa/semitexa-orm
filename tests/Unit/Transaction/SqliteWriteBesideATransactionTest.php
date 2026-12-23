@@ -111,6 +111,41 @@ final class SqliteWriteBesideATransactionTest extends TestCase
         self::assertSame(40, $counted);
     }
 
+    /** @return iterable<string, array{string, bool}> */
+    public static function besideTheHolder(): iterable
+    {
+        yield 'a read' => ['SELECT who FROM t', true];
+        yield 'a read with a CTE' => ['WITH x AS (SELECT who FROM t) SELECT who FROM x', true];
+        yield 'a read after a comment' => ["/* list */ -- all\n SELECT who FROM t", true];
+        yield 'a read naming a write' => ["WITH x AS (SELECT 'delete' AS who) SELECT who FROM x", true];
+        yield 'a write with a CTE' => ["WITH x AS (SELECT 'B' AS who) INSERT INTO t (who) SELECT who FROM x", false];
+        yield 'a write after a comment' => ["/* SELECT */ DELETE FROM t", false];
+    }
+
+    /** Review, semitexa-orm#158: a transaction waiting for a child that only reads timed out by how the read was spelled. */
+    #[Test]
+    #[DataProvider('besideTheHolder')]
+    public function a_read_waits_for_nobody_however_it_is_spelled(string $sql, bool $reads): void
+    {
+        $orm = $this->orm(false);
+        $before = null;
+        Coroutine\run(static function () use ($orm, $sql, &$before): void {
+            $orm->getAdapter()->execute('CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT)');
+            $orm->getTransactionManager()->run(static function () use ($orm, $sql, &$before): void {
+                $done = false;
+                Coroutine::create(static function () use ($orm, $sql, &$done): void {
+                    $orm->getQueryAdapter()->query($sql);
+                    $done = true;
+                });
+                Coroutine::sleep(0.02);
+                $before = $done;
+            });
+        });
+        $orm->shutdown();
+
+        self::assertSame($reads, $before);
+    }
+
     /** @return list<string> */
     private static function who(QueryResult $result): array
     {
