@@ -37,6 +37,12 @@ final class CoroutineTurn
         if ($cid === 0) {
             return;
         }
+        if ($this->isMine()) {
+            throw new \LogicException(sprintf(
+                'This coroutine already has a transaction open on connection "%s", begun with a BEGIN of its own: end that one first.',
+                $this->connectionName,
+            ));
+        }
         // Neither the constructor nor this push yields: two coroutines cannot both make it.
         if ($this->token === null) {
             $this->token = new Channel(1);

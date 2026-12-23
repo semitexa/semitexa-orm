@@ -162,6 +162,79 @@ final class SqliteWriteBesideATransactionTest extends TestCase
         return array_map(static fn (array $row): string => is_string($row['who'] ?? null) ? $row['who'] : '', array_values($result->fetchAll()));
     }
 
+    /**
+     * Review, orm#158: SyncEngine and an app's own code send BEGIN as a statement. With the turn
+     * given back after each statement, B wrote inside that transaction and its ROLLBACK took B's row.
+     */
+    #[Test]
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function a_begin_sent_as_a_statement_keeps_the_turn_until_it_is_over(bool $memory): void
+    {
+        $log = [];
+        $orm = $this->orm($memory);
+        Coroutine\run(static function () use ($orm, &$log): void {
+            $db = $orm->getAdapter();
+            self::assertInstanceOf(SqliteAdapter::class, $db);
+            $db->execute('CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT)');
+            $all = new WaitGroup(6);
+            $do = static function (string $who, \Closure $work) use ($all, &$log): void {
+                Coroutine::create(static function () use ($who, $work, $all, &$log): void {
+                    try {
+                        $work();
+                        $log[$who] = 'done';
+                    } catch (\Throwable $e) {
+                        $log[$who] = $e->getMessage();
+                    }
+                    $all->done();
+                });
+            };
+            $start = microtime(true);
+            $do('A holds it', static fn () => $orm->getTransactionManager()->run(static fn () => Coroutine::sleep(0.03)));
+            $do('B by hand', static function () use ($db, $orm): void {
+                $db->execute('BEGIN');
+                $db->execute("INSERT INTO t (who) VALUES ('B, undone')");
+                try {
+                    $orm->getTransactionManager()->run(static fn () => null);
+                } finally {
+                    $db->query('ROLLBACK');
+                }
+            });
+            // Ended on the connection itself, which the adapter does not see.
+            $do('F on its PDO', static function () use ($db, $orm): void {
+                $db->execute('BEGIN');
+                $db->execute("INSERT INTO t (who) VALUES ('F')");
+                $db->getPdo()->commit();
+                $orm->getTransactionManager()->run(static fn (DatabaseAdapterInterface $tx) => $tx->execute("INSERT INTO t (who) VALUES ('F again')"));
+                $db->execute('BEGIN');
+                $db->getPdo()->commit();
+            });
+            $do('C', static fn () => $db->execute("INSERT INTO t (who) VALUES ('C')"));
+            // Ends without ending its transaction: the next in line is not kept waiting for it.
+            $do('D leaves', static function () use ($db): void {
+                $db->execute('BEGIN');
+                $db->execute("INSERT INTO t (who) VALUES ('D, undone')");
+            });
+            $do('E', static fn () => $orm->getTransactionManager()->run(static fn (DatabaseAdapterInterface $tx) => $tx->execute("INSERT INTO t (who) VALUES ('E')")));
+            $all->wait();
+            $log['in time'] = microtime(true) - $start < 5.0;
+            $log['stored'] = self::who($db->query('SELECT who FROM t ORDER BY who'));
+        });
+        $orm->shutdown();
+
+        ksort($log);
+        self::assertSame([
+            'A holds it' => 'done',
+            'B by hand' => 'This coroutine already has a transaction open on connection "default", begun with a BEGIN of its own: end that one first.',
+            'C' => 'done',
+            'D leaves' => 'done',
+            'E' => 'done',
+            'F on its PDO' => 'done',
+            'in time' => true,
+            'stored' => ['C', 'E', 'F', 'F again'],
+        ], $log);
+    }
+
     /** Review, orm#158: a second connection to a database in memory is another, empty one. */
     #[Test]
     #[TestWith(['sqlite::memory:', true])]
