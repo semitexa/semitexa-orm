@@ -1,0 +1,128 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Orm\Tests\Unit\Transaction;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\QueryResult;
+use Semitexa\Orm\Domain\Model\ConnectionConfig;
+use Semitexa\Orm\OrmManager;
+use Swoole\Coroutine;
+use Swoole\Coroutine\WaitGroup;
+
+/**
+ * Two requests of one worker on SQLite: a statement made outside a transaction is not part of the
+ * one another request has open. MEASURED on 2026-12-23: B's plain INSERT, told "stored", was gone
+ * after A's rollback.
+ */
+final class SqliteWriteBesideATransactionTest extends TestCase
+{
+    private string $file = '';
+
+    protected function tearDown(): void
+    {
+        foreach (['', '-wal', '-shm'] as $suffix) {
+            if ($this->file !== '' && is_file($this->file . $suffix)) {
+                unlink($this->file . $suffix);
+            }
+        }
+    }
+
+    /** @return iterable<string, array{bool, list<string>}> */
+    public static function databases(): iterable
+    {
+        yield 'a file: only what is committed is read' => [false, []];
+        yield 'in memory: one connection, which sees it all' => [true, ['A']];
+    }
+
+    /** @param list<string> $readMeanwhile */
+    #[Test]
+    #[DataProvider('databases')]
+    public function a_write_outside_a_transaction_survives_its_rollback(bool $memory, array $readMeanwhile): void
+    {
+        $log = [];
+        $orm = $this->orm($memory);
+        Coroutine\run(static function () use ($orm, &$log): void {
+            $orm->getAdapter()->execute('CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT)');
+            $both = new WaitGroup(2);
+            Coroutine::create(static function () use ($orm, $both, &$log): void {
+                try {
+                    $orm->getTransactionManager()->run(static function (DatabaseAdapterInterface $tx) use ($orm, &$log): void {
+                        $tx->execute("INSERT INTO t (who) VALUES ('A')");
+                        Coroutine::sleep(0.05);
+                        $log['A reads'] = self::who($orm->getAdapter()->query('SELECT who FROM t'));
+                        $orm->getAdapter()->execute("INSERT INTO t (who) VALUES ('A by the adapter itself')");
+                        throw new \RuntimeException('A rolls back');
+                    });
+                } catch (\RuntimeException $e) {
+                    $log['A'] = $e->getMessage();
+                }
+                $both->done();
+            });
+            Coroutine::create(static function () use ($orm, $both, &$log): void {
+                Coroutine::sleep(0.01);
+                $log['B reads'] = self::who($orm->getQueryAdapter()->query('SELECT who FROM t'));
+                $log['B stored'] = $orm->getQueryAdapter()->execute("INSERT INTO t (who) VALUES ('B')")->rowCount;
+                $both->done();
+            });
+            $both->wait();
+            $log['stored'] = self::who($orm->getAdapter()->query('SELECT who FROM t'));
+        });
+        $orm->shutdown();
+
+        ksort($log);
+        self::assertSame(['A' => 'A rolls back', 'A reads' => ['A'], 'B reads' => $readMeanwhile, 'B stored' => 1, 'stored' => ['B']], $log);
+    }
+
+    #[Test]
+    public function many_writers_of_both_kinds_lose_nothing(): void
+    {
+        $orm = $this->orm(false);
+        $counted = null;
+        $errors = [];
+        Coroutine\run(static function () use ($orm, &$counted, &$errors): void {
+            $orm->getAdapter()->execute('CREATE TABLE t (id INTEGER PRIMARY KEY, who TEXT)');
+            $all = new WaitGroup(20);
+            for ($i = 0; $i < 20; $i++) {
+                Coroutine::create(static function () use ($orm, $all, $i, &$errors): void {
+                    try {
+                        $write = static function (DatabaseAdapterInterface $db): void {
+                            $db->execute("INSERT INTO t (who) VALUES ('x')");
+                            Coroutine::sleep(0.002);
+                            $db->execute("INSERT INTO t (who) VALUES ('y')");
+                        };
+                        $i % 2 === 0 ? $orm->getTransactionManager()->run($write) : $write($orm->getQueryAdapter());
+                    } catch (\Throwable $e) {
+                        $errors[] = $e->getMessage();
+                    }
+                    $all->done();
+                });
+            }
+            $all->wait();
+            $counted = $orm->getAdapter()->query('SELECT COUNT(*) FROM t')->fetchColumn();
+        });
+        $orm->shutdown();
+
+        self::assertSame([], $errors);
+        self::assertSame(40, $counted);
+    }
+
+    /** @return list<string> */
+    private static function who(QueryResult $result): array
+    {
+        return array_map(static fn (array $row): string => is_string($row['who'] ?? null) ? $row['who'] : '', array_values($result->fetchAll()));
+    }
+
+    private function orm(bool $memory): OrmManager
+    {
+        if (!$memory) {
+            $this->file = sys_get_temp_dir() . '/orm-turn-' . bin2hex(random_bytes(6)) . '.sqlite';
+        }
+
+        return new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqlitePath: $memory ? null : $this->file, sqliteMemory: $memory));
+    }
+}
