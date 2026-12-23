@@ -69,7 +69,7 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
     /** Whether a second connection would open another, empty database instead of this one. */
     private function isPrivateDatabase(): bool
     {
-        return preg_match('/^sqlite:(?:$|:memory:|file::memory:|file:[^?]*\?(?:.*&)?mode=memory(?:&|$))/', $this->dsn) === 1;
+        return preg_match('/^sqlite:(?:$|:memory:|file::memory:|file:[^?#]*\?(?:[^#]*&)?mode=memory(?:[&#]|$))/', $this->dsn) === 1;
     }
 
     /**
@@ -92,13 +92,14 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
 
     /**
      * A WITH reads unless it names a write anywhere: which statement follows its CTEs is not parsed,
-     * so one that only mentions `delete` waits its turn, and no write is taken for a read.
+     * so one that only mentions `delete` waits its turn, and no write is taken for a read. Of the
+     * PRAGMAs only those that describe the schema read for certain.
      */
     private static function onlyReads(string $sql): bool
     {
         $statement = preg_replace('~^(?:\s+|/\*.*?\*/|--[^\n]*(?:\n|$))+~s', '', $sql) ?? $sql;
 
-        return preg_match('/^(?:SELECT|EXPLAIN)\b/i', $statement) === 1
+        return preg_match('/^(?:(?:SELECT|EXPLAIN)\b|PRAGMA\s+(?:\w+\.)?(?:table_x?info|index_x?info|index_list|foreign_key_list)\s*\()/i', $statement) === 1
             || (preg_match('/^WITH\b/i', $statement) === 1 && preg_match('/\b(?:INSERT|UPDATE|DELETE|REPLACE(?!\s*\())\b/i', $statement) !== 1);
     }
 

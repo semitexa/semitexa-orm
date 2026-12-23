@@ -6,8 +6,10 @@ namespace Semitexa\Orm\Tests\Unit\Transaction;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\SqliteAdapter;
 use Semitexa\Orm\Adapter\QueryResult;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
@@ -120,6 +122,8 @@ final class SqliteWriteBesideATransactionTest extends TestCase
         yield 'a read whose CTE has a quoted name' => ['WITH [x] AS (SELECT who FROM t) SELECT who FROM [x]', true];
         yield 'a read whose CTE has a name in letters of its own' => ['WITH café AS (SELECT who FROM t) SELECT who FROM café', true];
         yield 'a read of a column named after a write' => ["WITH x AS (SELECT who, 'today' AS updated_at FROM t) SELECT who FROM x WHERE updated_at <> ''", true];
+        yield 'a look at the schema' => ['PRAGMA table_info("t")', true];
+        yield 'a setting' => ['PRAGMA user_version = 7', false];
         yield 'a read that calls replace()' => ["WITH x AS (SELECT replace(who, 'a', 'b') AS who FROM t) SELECT who FROM x", true];
         yield 'a read naming a write waits, to be sure' => ["WITH x AS (SELECT 'delete' AS who) SELECT who FROM x", false];
         yield 'a write behind a bracket' => ["WITH x AS (SELECT 'B' AS [) SELECT]) INSERT INTO t (who) SELECT * FROM x", false];
@@ -156,6 +160,18 @@ final class SqliteWriteBesideATransactionTest extends TestCase
     private static function who(QueryResult $result): array
     {
         return array_map(static fn (array $row): string => is_string($row['who'] ?? null) ? $row['who'] : '', array_values($result->fetchAll()));
+    }
+
+    /** Review, orm#158: a second connection to a database in memory is another, empty one. */
+    #[Test]
+    #[TestWith(['sqlite::memory:', true])]
+    #[TestWith(['sqlite:file:db?cache=private&mode=memory', true])]
+    #[TestWith(['sqlite:file:db?mode=memory#part', true])]
+    #[TestWith(['sqlite:file:db#?mode=memory', false])]
+    #[TestWith(['sqlite:/data/mode=memory.sqlite', false])]
+    public function a_database_in_memory_is_known_by_its_parameters(string $dsn, bool $private): void
+    {
+        self::assertSame($private, (new \ReflectionMethod(SqliteAdapter::class, 'isPrivateDatabase'))->invoke(new SqliteAdapter($dsn)));
     }
 
     private function orm(bool $memory): OrmManager
