@@ -242,6 +242,26 @@ final class DatabaseQueueTransportTest extends TestCase
         );
     }
 
+    /** Strict MySQL refuses text that is not UTF-8: the record of the failure threw, and the worker stopped on it. */
+    #[Test]
+    public function a_job_is_recorded_as_failed_whatever_its_error_says(): void
+    {
+        $errors = [
+            'its 512th byte is inside a letter' => ['x' . str_repeat('ї', 300), 'x' . str_repeat('ї', 300)],
+            'longer than the column'            => [str_repeat('ї', 600), str_repeat('ї', 512 - strlen('RuntimeException: '))],
+            'in Latin-1'                        => ["ferm\xe9", "ferm\u{FFFD}"],
+        ];
+        $recorded = [];
+        foreach ($errors as $which => [$said]) {
+            $this->transport->publish($this->queue, '{}');
+            $this->transport->consumeOne($this->queue, static fn (): never => throw new \RuntimeException($said));
+            $recorded[$which] = $this->adapter->execute('SELECT last_error FROM queue_messages WHERE queue_name = :q', ['q' => $this->queue])->rows[0]['last_error'] ?? null;
+            $this->adapter->execute('DELETE FROM queue_messages WHERE queue_name = :q', ['q' => $this->queue]);
+        }
+
+        self::assertSame(array_map(static fn (array $error): string => 'RuntimeException: ' . $error[1], $errors), $recorded);
+    }
+
     #[Test]
     public function a_delayed_message_waits_its_turn_and_does_not_hold_up_the_rest(): void
     {

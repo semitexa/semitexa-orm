@@ -11,6 +11,7 @@ use Semitexa\Core\Queue\DelayedQueueTransportInterface;
 use Semitexa\Core\Queue\QueueInspectorInterface;
 use Semitexa\Core\Queue\StoppableQueueTransportInterface;
 use Semitexa\Core\Support\Row;
+use Semitexa\Core\Support\Str;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Application\Service\Uuid7;
@@ -415,9 +416,8 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
                 // sweep meanwhile: its real error replaces "lease ran out".
                 'exhausted_too' => $exhausted ? 1 : 0,
                 'status' => $exhausted ? 'failed' : 'queued',
-                // substr, not mb_substr: byte-accurate for the VARCHAR(512)
-                // column and free of an undeclared ext-mbstring dependency.
-                'last_error' => substr($e::class . ': ' . $e->getMessage(), 0, 512),
+                // The column is VARCHAR(512): characters, and of UTF-8 only.
+                'last_error' => Str::clip($e::class . ': ' . $e->getMessage(), 512),
                 'id' => $message->string('id'),
             ],
         )->rowCount;
