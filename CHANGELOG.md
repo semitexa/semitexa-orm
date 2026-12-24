@@ -10,6 +10,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ### Fixed
 - A driver written in capitals (`DB_DRIVER=SQLite`) names the database that is open. The adapter took the name in any case, but `orm:status`, `orm:fresh`, `preview:database` and the schema sync's lock were told the MySQL name from the same settings.
 - Inside a transaction, a statement refused on a connection that does not throw (`PDO::ERRMODE_SILENT`) is an error like any other. It was read as a statement that changed no rows, and the transaction was committed.
+- A job of the database queue is recorded as failed whatever its error says. The message was cut at 512 bytes, in Ukrainian often in the middle of a letter; MySQL refused the record (`1366 Incorrect string value`), the worker stopped and the error was lost. The same happened with a message in Latin-1. It keeps 512 characters now.
 
 ## 2026.12.17.1551 — 2026-12-17
 
