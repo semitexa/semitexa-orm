@@ -469,7 +469,7 @@ class OrmManager
     public function getDatabaseName(): string
     {
         if ($this->config !== null) {
-            if ($this->config->driver === 'sqlite') {
+            if ($this->resolveDriver() === 'sqlite') {
                 return $this->config->sqliteMemory
                     ? ':memory:'
                     : (($this->config->sqlitePath ?? '') !== '' ? (string) $this->config->sqlitePath : ProjectRoot::get() . '/var/database/semitexa.sqlite'); // the adapter's file

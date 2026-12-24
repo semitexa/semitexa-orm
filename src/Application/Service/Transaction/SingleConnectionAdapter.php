@@ -130,7 +130,7 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
             $stmt = $this->preparedStatement($sql);
         }
         try {
-            $stmt->execute($params);
+            self::run($stmt, $params);
         } catch (\PDOException $e) {
             // Defensive re-prepare, gated to MySQL 1615 ("statement needs to
             // be re-prepared" — DDL invalidated the cached statement). 1615
@@ -147,7 +147,7 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
             unset($this->statements[$sql]);
             $stmt = $this->preparedStatement($sql);
             try {
-                $stmt->execute($params);
+                self::run($stmt, $params);
             } catch (\PDOException $again) {
                 throw $this->typed($again);
             }
@@ -163,6 +163,23 @@ class SingleConnectionAdapter implements DialectAwareInterface, DatabaseAdapterI
             rowCount: $rowCount,
             lastInsertId: $lastInsertId,
         );
+    }
+
+    /**
+     * A connection that is not in ERRMODE_EXCEPTION answers false where another throws, and this adapter
+     * takes any PDO: read as an empty result, a refused write looked like one that was done.
+     *
+     * @param array<mixed> $params
+     */
+    private static function run(\PDOStatement $stmt, array $params): void
+    {
+        if (!$stmt->execute($params)) {
+            $error = $stmt->errorInfo();
+            $refused = new \PDOException('The statement was refused: ' . implode(' ', array_filter($error, is_scalar(...))));
+            $refused->errorInfo = $error;
+
+            throw $refused;
+        }
     }
 
     public function query(string $sql): QueryResult

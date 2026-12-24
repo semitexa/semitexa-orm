@@ -130,6 +130,18 @@ final class PreviewDatabaseCommandTest extends TestCase
         self::assertSame('0', (new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqlitePath: '0')))->getDatabaseName());
     }
 
+    /** Review, orm#157: the driver's name counts in any case, so the name asked for is of the database that is open. */
+    #[Test]
+    public function a_driver_written_in_capitals_names_the_same_database(): void
+    {
+        $orm = new OrmManager(config: new ConnectionConfig(driver: 'SQLite', sqlitePath: $this->file));
+
+        self::assertSame('sqlite', $orm->getDriver());
+        self::assertSame($this->file, $orm->getDatabaseName());
+        self::assertSame(':memory:', (new OrmManager(config: new ConnectionConfig(driver: 'SQLITE', sqliteMemory: true)))->getDatabaseName());
+        self::assertSame('shop', (new OrmManager(config: new ConnectionConfig(driver: 'MySQL', database: 'shop')))->getDatabaseName());
+    }
+
     /** Review, orm#157: a symlink to the database is the same database, so the same lock. */
     #[Test]
     public function a_symlink_to_the_database_takes_the_same_lock(): void

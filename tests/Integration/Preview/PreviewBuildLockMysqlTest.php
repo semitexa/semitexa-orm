@@ -105,9 +105,10 @@ final class PreviewBuildLockMysqlTest extends TestCase
 
             try {
                 $writer->execute("INSERT INTO {$table} (id) VALUES (2)");
-                self::fail('a write landed after the lock session ended');
-            } catch (\Throwable) {
+                $refused = null;
+            } catch (\Throwable $refused) {
             }
+            self::assertNotNull($refused, 'a write was taken after the lock session ended');
             self::assertSame([['id' => 1]], $orm->getAdapter()->execute("SELECT id FROM {$table}")->fetchAll());
         } finally {
             $lock->release();
