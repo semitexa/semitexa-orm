@@ -5,6 +5,12 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- A driver written in capitals (`DB_DRIVER=SQLite`) names the database that is open. The adapter took the name in any case, but `orm:status`, `orm:fresh`, `preview:database` and the schema sync's lock were told the MySQL name from the same settings.
+- Inside a transaction, a statement refused on a connection that does not throw (`PDO::ERRMODE_SILENT`) is an error like any other. It was read as a statement that changed no rows, and the transaction was committed.
+
 ## 2026.12.17.1551 — 2026-12-17
 
 ### Added
