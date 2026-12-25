@@ -5,7 +5,7 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.25.0702 — 2026-12-25
 
 ### Fixed
 - A driver written in capitals (`DB_DRIVER=SQLite`) names the database that is open. The adapter took the name in any case, but `orm:status`, `orm:fresh`, `preview:database` and the schema sync's lock were told the MySQL name from the same settings.
