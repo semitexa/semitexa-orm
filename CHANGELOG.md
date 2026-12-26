@@ -5,7 +5,7 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.26.1220 — 2026-12-26
 
 ### Fixed
 - `orm:sync` on SQLite passes over a column or a table that the code no longer has. It refused the whole sync ("requires table recreation"), so an app could not go back to the version before a new column, nor publish one that removes a column. Nothing of the kind is dropped on SQLite, with `--allow-destructive` or without: it stays with its data, and `orm:sync`, `orm:status` and the plan of `bin/semitexa update` name it on every run, and `orm:diff` no longer calls it a drop. A foreign key the code no longer has is named the same way: it is still in force.
