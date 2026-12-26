@@ -187,7 +187,7 @@ final class SqliteKeepsWhatTheCodeDroppedTest extends TestCase
         self::assertSame([['Lviv'], [null]], $this->rows('SELECT city FROM kept_orders ORDER BY id'));
 
         // Back in the code it has to be given again, which a row without it does not let happen.
-        self::assertStringContainsString("Alter column 'city' in 'kept_orders': nullable: NULL → NOT NULL: SQLSTATE[23000]", $this->refused([KeptOrdersToACity::class]));
+        self::assertStringContainsString("Alter column 'city' in 'kept_orders': nullable: NULL → NOT NULL: 1 row(s) have no value for 'city'. Give them one first. SQLSTATE[23000]", $this->refused([KeptOrdersToACity::class]));
         self::assertFalse($this->isRequired('city'));
         $this->database()->exec("UPDATE kept_orders SET city = 'Kyiv' WHERE id = 2");
         $this->sync([KeptOrdersToACity::class]);

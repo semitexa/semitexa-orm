@@ -5,6 +5,15 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- On MySQL a column that the code no longer has, and that has to be given, let `orm:sync` pass and every insert after it fail (`1364 Field … doesn't have a default value`), until a later sync dropped the column. It may be empty now from the sync that marks it for the drop, one marked by an earlier version from the next sync on; the rows that are there keep their values until a sync with `--allow-destructive` drops it. A primary key's column still has to be given. On a large table that sync takes longer: MySQL rebuilds the table, and whether it can be written meanwhile depends on the table and on the server.
+- A row stored without such a column is empty there (`NULL`), and a version whose class demands a value fails when it reads that row: the one that still runs beside the new one, or the one you go back to. Give those rows a value before you go back; the `orm:sync` of that version stops until they have one (with MySQL's strict mode off it fills them in by itself). Or let the property be null one release before you remove it.
+- When the code has such a column back and a row has no value for it, `orm:sync` names the column and says how many rows lack it. MySQL's own words for that are "Data truncated", "Invalid use of NULL value" or "used in a foreign key constraint".
+- The mark leaves the rest of the column's definition alone. It took `ON UPDATE` and a collation of its own away, and MySQL refused the sync (`1062 Duplicate entry`) where two values of a unique key differ by that collation alone. A column with `DEFAULT CURRENT_TIMESTAMP` or an expression as its default stopped the whole sync (`1067 Invalid default value`).
+- `orm:sync --allow-destructive` drops a foreign key before the column and the index it uses, and before a changed key takes its name again. MySQL refuses each of those while the key stands, so the sync stopped there every time.
+
 ## 2026.12.26.1220 — 2026-12-26
 
 ### Fixed

@@ -18,7 +18,6 @@ use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Domain\Model\ColumnDefinition;
-use Semitexa\Orm\Domain\Model\DbColumnState;
 use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
 use Semitexa\Orm\Domain\Model\TableDefinition;
@@ -80,7 +79,24 @@ class SyncEngine
             }
         }
 
-        // 3. ALTER COLUMNs (may be safe or destructive)
+        // 3. DROP FOREIGN KEYs (destructive): what one uses can be neither changed nor dropped, nor its name used again
+        foreach ($diff->getDropForeignKeys() as $entry) {
+            if ($this->isSqlite()) {
+                // SQLite: a FK constraint cannot be dropped without the table recreated.
+                $plan->leave("foreign key '{$entry['constraintName']}' of '{$entry['table']}', still in force");
+                continue;
+            }
+            $plan->addOperation(new DdlOperation(
+                sql: 'ALTER TABLE ' . SqlIdentifier::quote($entry['table'])
+                    . ' DROP FOREIGN KEY ' . SqlIdentifier::quote($entry['constraintName']),
+                type: DdlOperationType::DropForeignKey,
+                tableName: $entry['table'],
+                isDestructive: true,
+                description: "Drop FK constraint '{$entry['constraintName']}' from '{$entry['table']}'",
+            ));
+        }
+
+        // 4. ALTER COLUMNs (may be safe or destructive)
         foreach ($diff->getAlterColumns() as $tableName => $alterations) {
             foreach ($alterations as $alteration) {
                 $column = $alteration['column'];
@@ -93,11 +109,12 @@ class SyncEngine
                     tableName: $tableName,
                     isDestructive: $isDestructive,
                     description: "Alter column '{$column->name}' in '{$tableName}': " . implode(', ', $changes),
+                    hasToHaveValue: $column->nullable ? null : $column->name,
                 ));
             }
         }
 
-        // 4. ADD FOREIGN KEYs (safe — all tables already exist at this point)
+        // 5. ADD FOREIGN KEYs (safe — all tables already exist at this point)
         foreach ($diff->getAddForeignKeys() as $fk) {
             $plan->addOperation(new DdlOperation(
                 sql: $this->generateAddForeignKey($fk),
@@ -108,7 +125,7 @@ class SyncEngine
             ));
         }
 
-        // 5–6. INDEX changes: DROP + ADD
+        // 6–7. INDEX changes: DROP + ADD
         //
         // When an index is being recreated (same name appears in both drop and add
         // lists for the same table), MySQL may refuse to drop it if a FK constraint
@@ -129,7 +146,7 @@ class SyncEngine
         // Track which add-indexes have been paired with a drop (emitted as combined DDL)
         $pairedAdds = [];
 
-        // 5. DROP INDEXes (destructive — must run before ADD to avoid duplicate key names)
+        // 6. DROP INDEXes (destructive — must run before ADD to avoid duplicate key names)
         foreach ($dropIndexes as $tableName => $indexNames) {
             foreach ($indexNames as $indexName) {
                 $key = $tableName . '.' . $indexName;
@@ -197,7 +214,7 @@ class SyncEngine
             }
         }
 
-        // 6. ADD INDEXes (safe) — skip any that were already emitted as part of a combined statement
+        // 7. ADD INDEXes (safe) — skip any that were already emitted as part of a combined statement
         foreach ($addIndexes as $tableName => $indexes) {
             foreach ($indexes as $entry) {
                 $key = $tableName . '.' . $entry['name'];
@@ -217,57 +234,12 @@ class SyncEngine
             }
         }
 
-        // 7. DROP COLUMNs — two-phase logic (destructive)
+        // 8. DROP COLUMNs — two-phase logic (destructive)
         foreach ($diff->getDropColumns() as $tableName => $columns) {
             foreach ($columns as $colInfo) {
-                $columnName = $colInfo['name'];
-                $comment    = $colInfo['comment'];
-                $dbState    = $colInfo['dbState'];
-
-                if ($this->isSqlite()) {
-                    (new SqliteColumnPlan($this->adapter))->leave($plan, $tableName, $dbState);
-                    continue;
-                }
-
-                if ($comment !== self::DEPRECATED_COMMENT) {
-                    // Column was not previously marked as deprecated → block drop, add deprecation comment instead.
-                    // MODIFY COLUMN requires the full column definition — reconstruct it from DbColumnState.
-                    $plan->addOperation(new DdlOperation(
-                        sql: $this->generateDeprecationDdl($tableName, $dbState),
-                        type: DdlOperationType::AlterColumn,
-                        tableName: $tableName,
-                        isDestructive: false,
-                        description: "Mark column '{$columnName}' in '{$tableName}' as deprecated (two-phase drop, phase 1)",
-                    ));
-                } else {
-                    // Column was already deprecated → safe to drop
-                    $plan->addOperation(new DdlOperation(
-                        sql: 'ALTER TABLE ' . SqlIdentifier::quote($tableName)
-                            . ' DROP COLUMN ' . SqlIdentifier::quote($columnName),
-                        type: DdlOperationType::DropColumn,
-                        tableName: $tableName,
-                        isDestructive: true,
-                        description: "Drop deprecated column '{$columnName}' from '{$tableName}' (two-phase drop, phase 2)",
-                    ));
-                }
+                $columnPlan = $this->isSqlite() ? new SqliteColumnPlan($this->adapter) : new MySqlColumnPlan($this->adapter);
+                $columnPlan->leave($plan, $tableName, $colInfo['dbState']);
             }
-        }
-
-        // 8. DROP FOREIGN KEYs (destructive — must happen before DROP TABLE/COLUMN)
-        foreach ($diff->getDropForeignKeys() as $entry) {
-            if ($this->isSqlite()) {
-                // SQLite: a FK constraint cannot be dropped without the table recreated.
-                $plan->leave("foreign key '{$entry['constraintName']}' of '{$entry['table']}', still in force");
-                continue;
-            }
-            $plan->addOperation(new DdlOperation(
-                sql: 'ALTER TABLE ' . SqlIdentifier::quote($entry['table'])
-                    . ' DROP FOREIGN KEY ' . SqlIdentifier::quote($entry['constraintName']),
-                type: DdlOperationType::DropForeignKey,
-                tableName: $entry['table'],
-                isDestructive: true,
-                description: "Drop FK constraint '{$entry['constraintName']}' from '{$entry['table']}'",
-            ));
         }
 
         // 9. DROP TABLEs — two-phase logic (destructive)
@@ -431,9 +403,8 @@ class SyncEngine
             foreach ($operations as $operation) {
                 try {
                     $adapter->execute($operation->sql);
-                } catch (ConstraintViolationException $e) {
-                    // Of a NOT NULL that rows break SQLite says "constraint failed" and no more: say which change that was.
-                    throw new ConstraintViolationException("{$operation->description}: {$e->getMessage()}", $e->sqlState, $e->driverCode, $e);
+                } catch (ConstraintViolationException|\PDOException $e) {
+                    throw RefusedOperation::because($e, $operation, $adapter);
                 }
                 $executed[] = $operation;
             }
@@ -622,35 +593,6 @@ class SyncEngine
         }
 
         $ddl = $this->generateColumnDdl($col);
-
-        return 'ALTER TABLE ' . SqlIdentifier::quote($tableName) . " MODIFY COLUMN {$ddl}";
-    }
-
-    /**
-     * Generate MODIFY COLUMN DDL that marks a live DB column as deprecated.
-     *
-     * MySQL MODIFY COLUMN requires the complete column definition — omitting
-     * the type causes MySQL to silently reset it to a default. We reconstruct
-     * the full definition from DbColumnState (the live DB snapshot read via
-     * INFORMATION_SCHEMA) and append the deprecation comment.
-     */
-    private function generateDeprecationDdl(string $tableName, DbColumnState $col): string
-    {
-        // columnType from INFORMATION_SCHEMA is the authoritative full type string
-        // (e.g. "varchar(255)", "decimal(10,2)", "tinyint(1)") — use it verbatim.
-        $null    = $col->nullable ? 'NULL' : 'NOT NULL';
-        $auto    = $col->isAutoIncrement ? ' AUTO_INCREMENT' : '';
-        $default = '';
-
-        if ($col->defaultValue !== null) {
-            $default = " DEFAULT '" . str_replace("'", "''", $col->defaultValue) . "'";
-        } elseif ($col->nullable) {
-            $default = ' DEFAULT NULL';
-        }
-
-        $comment = " COMMENT '" . self::DEPRECATED_COMMENT . "'";
-
-        $ddl = SqlIdentifier::quote($col->name) . " {$col->columnType} {$null}{$auto}{$default}{$comment}";
 
         return 'ALTER TABLE ' . SqlIdentifier::quote($tableName) . " MODIFY COLUMN {$ddl}";
     }
