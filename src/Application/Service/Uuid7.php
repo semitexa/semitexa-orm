@@ -16,7 +16,8 @@ final class Uuid7
      * Returns canonical string: "0192d4e0-7b3a-7xxx-xxxx-xxxxxxxxxxxx"
      *
      * Rows are read back in the order of their ids, so each id is greater than the one made before it in this process: within
-     * one millisecond too, and when the clock stands still or steps back (section 6.2). Two processes agree as far as their clocks do.
+     * one millisecond too, and when the clock stands still or steps back (section 6.2). Two processes agree as far as their clocks do,
+     * and not while one whose clock was set back goes on from its last id: rows that need one order across them need a column for it.
      */
     public static function generate(): string
     {
