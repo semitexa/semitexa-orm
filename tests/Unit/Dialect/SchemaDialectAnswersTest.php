@@ -50,5 +50,7 @@ final class SchemaDialectAnswersTest extends TestCase
         self::assertSame('PRAGMA foreign_keys = ON', (new SqliteDialect())->foreignKeyChecks(true));
         self::assertTrue((new MysqlDialect())->dropsForeignKeysBeforeTables());
         self::assertFalse((new SqliteDialect())->dropsForeignKeysBeforeTables());
+        self::assertTrue((new MysqlDialect())->hasComments());
+        self::assertFalse((new SqliteDialect())->hasComments());
     }
 }

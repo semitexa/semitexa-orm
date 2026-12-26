@@ -1,0 +1,78 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Orm\Application\Service\Sync;
+
+use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\DialectResolver;
+use Semitexa\Orm\Adapter\SqlIdentifier;
+use Semitexa\Orm\Domain\Enum\DdlOperationType;
+use Semitexa\Orm\Domain\Model\ColumnDefinition;
+use Semitexa\Orm\Domain\Model\DbColumnState;
+use Semitexa\Orm\Domain\Model\DdlOperation;
+use Semitexa\Orm\Domain\Model\ExecutionPlan;
+
+/**
+ * What a plan does with a column that a SQLite table already has. SQLite changes one thing about it in place, since
+ * 3.53: whether it may be empty. Anything else needs the table recreated, which sync does not do: that is planned as
+ * a statement SQLite cannot run, and {@see SyncEngine::execute()} refuses the whole plan for it.
+ */
+final readonly class SqliteColumnPlan
+{
+    private const CHANGES_NOT_NULL_SINCE = '3.53.0';
+
+    public function __construct(private DatabaseAdapterInterface $adapter) {}
+
+    /** @param string[] $changes what the comparator found, "nullable: …", "type: …", "default: …" */
+    public function alter(string $tableName, ColumnDefinition $column, array $changes): string
+    {
+        $others = array_filter($changes, static fn (string $change): bool => !str_starts_with($change, 'nullable:'));
+
+        return $others === [] && !$column->isPrimaryKey
+            ? $this->notNull($tableName, $column->name, $column->nullable ? 'DROP' : 'SET')
+            : self::needsRecreation($tableName, $column->name);
+    }
+
+    /**
+     * The code no longer has $column. SQLite keeps no comments, so nothing there can be marked for a later drop: the
+     * column stays, with its data. But a row stored by that code has no value for it. A column that demands one may
+     * be empty from now on, or the sync would pass and every insert after it fail; back in the code, it demands one
+     * again. A column of the primary key cannot be left at all.
+     */
+    public function leave(ExecutionPlan $plan, string $tableName, DbColumnState $column): void
+    {
+        $hasDefault = $column->defaultValue !== null && strcasecmp($column->defaultValue, 'NULL') !== 0;
+        [$sql, $does] = match (true) {
+            $column->isPrimaryKey => [self::needsRecreation($tableName, $column->name), "Take column '{$column->name}' out of the primary key of '{$tableName}'"],
+            !$column->nullable && !$hasDefault => [$this->notNull($tableName, $column->name, 'DROP'), "Let column '{$column->name}' in '{$tableName}' be empty"],
+            default => ['', ''],
+        };
+        if ($sql !== '') {
+            $plan->addOperation(new DdlOperation(
+                sql: $sql,
+                type: DdlOperationType::AlterColumn,
+                tableName: $tableName,
+                isDestructive: false,
+                description: "{$does}: the code has no such column any more",
+            ));
+        }
+        $plan->leave("column '{$column->name}' of '{$tableName}', with its data");
+    }
+
+    /** @param 'DROP'|'SET' $verb */
+    private function notNull(string $tableName, string $columnName, string $verb): string
+    {
+        if (version_compare($this->adapter->getServerVersion(), self::CHANGES_NOT_NULL_SINCE, '<')) {
+            return self::needsRecreation($tableName, $columnName);
+        }
+        $q = DialectResolver::for($this->adapter)->identifierQuote();
+
+        return 'ALTER TABLE ' . SqlIdentifier::quote($tableName, $q) . ' ALTER COLUMN ' . SqlIdentifier::quote($columnName, $q) . " {$verb} NOT NULL";
+    }
+
+    private static function needsRecreation(string $tableName, string $columnName): string
+    {
+        return "-- SQLITE_ALTER_COLUMN:{$tableName}:{$columnName}";
+    }
+}

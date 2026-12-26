@@ -67,4 +67,9 @@ final class SqliteDialect implements SqlDialect
     {
         return false;
     }
+
+    public function hasComments(): bool
+    {
+        return false;
+    }
 }

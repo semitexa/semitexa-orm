@@ -5,6 +5,14 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- `orm:sync` on SQLite passes over a column or a table that the code no longer has. It refused the whole sync ("requires table recreation"), so an app could not go back to the version before a new column, nor publish one that removes a column. Nothing of the kind is dropped on SQLite, with `--allow-destructive` or without: it stays with its data, and `orm:sync`, `orm:status` and the plan of `bin/semitexa update` name it on every run, and `orm:diff` no longer calls it a drop. A foreign key the code no longer has is named the same way: it is still in force.
+- A column like that which has to be given and has no default would let the sync pass and every insert after it fail, so it may be empty from then on. When the code has the column back, it has to be given again; the sync is refused while a row has no value for it. SQLite can do this since 3.53, which the image has; on an older one such a column still refuses the sync.
+- With SQLite 3.53 a column that only becomes nullable, or stops being it, is changed in place. Another type, another default or another primary key is refused as before.
+- A change that the rows refuse (a unique index over duplicates, an empty value where one is required) is named in the error. `orm:sync` printed the driver's words alone.
+
 ## 2026.12.25.0702 — 2026-12-25
 
 ### Fixed

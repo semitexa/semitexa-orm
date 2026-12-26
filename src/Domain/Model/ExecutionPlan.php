@@ -9,6 +9,9 @@ class ExecutionPlan
     /** @var DdlOperation[] */
     private array $operations = [];
 
+    /** @var list<string> */
+    private array $left = [];
+
     public function addOperation(DdlOperation $operation): void
     {
         $this->operations[] = $operation;
@@ -20,6 +23,18 @@ class ExecutionPlan
     public function getOperations(): array
     {
         return $this->operations;
+    }
+
+    /** Names what the code no longer has and the plan does not take out of the database, for whoever reads the plan. */
+    public function leave(string $what): void
+    {
+        $this->left[] = $what;
+    }
+
+    /** @return list<string> */
+    public function getLeft(): array
+    {
+        return $this->left;
     }
 
     /**
@@ -85,6 +100,9 @@ class ExecutionPlan
         }
         if ($lines === []) {
             $lines[] = 'No changes needed.';
+        }
+        foreach ($this->left as $what) {
+            $lines[] = "Not in the code any more, left in the database: {$what}";
         }
 
         return implode("\n", $lines);

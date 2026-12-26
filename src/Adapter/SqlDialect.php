@@ -71,4 +71,10 @@ interface SqlDialect
      * it can be dropped while checks are off (MySQL); SQLite drops it as it is.
      */
     public function dropsForeignKeysBeforeTables(): bool;
+
+    /**
+     * Whether a column and a table can carry a comment. orm:sync marks what the code no longer has with one, and
+     * drops it at a later sync; without comments (SQLite) it stays in the database.
+     */
+    public function hasComments(): bool;
 }

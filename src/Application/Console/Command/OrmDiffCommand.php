@@ -7,6 +7,7 @@ namespace Semitexa\Orm\Application\Console\Command;
 use Semitexa\Core\Attribute\AsCommand;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Console\BaseCommand;
+use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Application\Service\Connection\ConnectionRegistry;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
 use Symfony\Component\Console\Command\Command;
@@ -81,17 +82,24 @@ class OrmDiffCommand extends BaseCommand
                 }
             }
 
-            self::renderAlterTables($io, $diff);
+            $stays = !DialectResolver::for($orm->getAdapter())->hasComments();
+            self::renderAlterTables($io, $diff, $stays);
 
             foreach ($diff->getAddForeignKeys() as $fk) {
                 $io->text("    <fg=green>+ ADD FK</> `{$fk->constraintName()}` ({$fk->table}.{$fk->column} → {$fk->referencedTable}.{$fk->referencedColumn}) ON DELETE {$fk->onDelete->value}");
             }
 
             foreach ($diff->getDropForeignKeys() as $entry) {
-                $io->text("    <fg=red>- DROP FK</> `{$entry['constraintName']}` from `{$entry['table']}`");
+                $io->text($stays
+                    ? "    <fg=red>- FK</> `{$entry['constraintName']}` of `{$entry['table']}` (not in the code any more, stays in the database)"
+                    : "    <fg=red>- DROP FK</> `{$entry['constraintName']}` from `{$entry['table']}`");
             }
 
             foreach ($diff->getDropTables() as $dbTable) {
+                if ($stays) {
+                    $io->section("- TABLE `{$dbTable->name}` (not in the code any more, stays in the database)");
+                    continue;
+                }
                 $phase = $dbTable->tableComment === \Semitexa\Orm\Application\Service\Sync\SyncEngine::DEPRECATED_COMMENT ? 'phase 2 — DROP' : 'phase 1 — deprecate';
                 $io->section("- DROP TABLE `{$dbTable->name}` ({$phase})");
             }
@@ -113,7 +121,7 @@ class OrmDiffCommand extends BaseCommand
      * whichever table came last, and an operator deciding on
      * --allow-destructive read the wrong table.
      */
-    public static function renderAlterTables(SymfonyStyle $io, SchemaDiff $diff): void
+    public static function renderAlterTables(SymfonyStyle $io, SchemaDiff $diff, bool $droppedStay = false): void
     {
         $tables = array_unique(array_merge(
             array_keys($diff->getAddColumns()),
@@ -133,7 +141,9 @@ class OrmDiffCommand extends BaseCommand
                 $io->text("    <comment>~ MODIFY COLUMN</comment> {$alt['column']->name}: {$changes}");
             }
             foreach ($diff->getDropColumns()[$tableName] ?? [] as $colInfo) {
-                $io->text("    <fg=red>- DROP COLUMN</> {$colInfo['name']}");
+                $io->text($droppedStay
+                    ? "    <fg=red>- COLUMN</> {$colInfo['name']} (not in the code any more, stays in the database)"
+                    : "    <fg=red>- DROP COLUMN</> {$colInfo['name']}");
             }
             foreach ($diff->getAddIndexes()[$tableName] ?? [] as $entry) {
                 $cols = implode(', ', $entry['index']->columns);

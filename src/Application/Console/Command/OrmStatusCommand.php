@@ -108,15 +108,14 @@ class OrmStatusCommand extends BaseCommand
 
             // Sync status
             $io->section('Sync Status');
-            $comparator = $orm->getSchemaComparator();
-            $diff = $comparator->compare($schema);
+            $plan = $orm->getSyncEngine()->buildPlan($orm->getSchemaComparator()->compare($schema));
 
-            if ($diff->isEmpty()) {
+            if ($plan->isEmpty()) {
                 $io->success('Database is in sync with code.');
             } else {
-                $syncEngine = $orm->getSyncEngine();
-                $plan = $syncEngine->buildPlan($diff);
                 $io->warning('Database is out of sync.');
+            }
+            if (!$plan->isEmpty() || $plan->getLeft() !== []) {
                 $io->text($plan->getSummary());
             }
 
