@@ -16,7 +16,7 @@ use Semitexa\Orm\Domain\Model\ExecutionPlan;
 /**
  * What a plan does with a column that a SQLite table already has. SQLite changes one thing about it in place, since
  * 3.53: whether it may be empty. Anything else needs the table recreated, which sync does not do: that is planned as
- * a statement SQLite cannot run, and {@see SyncEngine::execute()} refuses the whole plan for it.
+ * a statement SQLite cannot run. When it comes to running it, {@see SyncEngine::execute()} refuses the whole plan.
  */
 final readonly class SqliteColumnPlan
 {
@@ -42,7 +42,8 @@ final readonly class SqliteColumnPlan
      */
     public function leave(ExecutionPlan $plan, string $tableName, DbColumnState $column): void
     {
-        $hasDefault = $column->defaultValue !== null && strcasecmp($column->defaultValue, 'NULL') !== 0;
+        // SQLite tells of a default as it was written, (NULL) too.
+        $hasDefault = !in_array(strtoupper(trim((string) $column->defaultValue, " \t\n\r()")), ['', 'NULL'], true);
         [$sql, $does] = match (true) {
             $column->isPrimaryKey => [self::needsRecreation($tableName, $column->name), "Take column '{$column->name}' out of the primary key of '{$tableName}'"],
             !$column->nullable && !$hasDefault => [$this->notNull($tableName, $column->name, 'DROP'), "Let column '{$column->name}' in '{$tableName}' be empty"],

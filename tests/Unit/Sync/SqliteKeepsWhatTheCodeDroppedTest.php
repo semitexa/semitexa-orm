@@ -22,10 +22,13 @@ use Semitexa\Orm\Attribute\FromTable;
 use Semitexa\Orm\Attribute\Index;
 use Semitexa\Orm\Attribute\PrimaryKey;
 use Semitexa\Orm\Domain\Contract\SchemaComparatorInterface;
+use Semitexa\Orm\Domain\Enum\DdlOperationType;
 use Semitexa\Orm\Domain\Model\ColumnDefinition;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\Domain\Model\DbColumnState;
 use Semitexa\Orm\Domain\Model\DbTableState;
+use Semitexa\Orm\Domain\Model\DdlOperation;
+use Semitexa\Orm\Domain\Model\ExecutionPlan;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
 use Semitexa\Orm\OrmManager;
 use Symfony\Component\Console\Command\Command;
@@ -203,6 +206,31 @@ final class SqliteKeepsWhatTheCodeDroppedTest extends TestCase
         self::assertSame("No changes needed.\n" . self::LEFT . "foreign key 'fk_order_notes_order_id' of 'order_notes', still in force", $plan->getSummary());
     }
 
+    /** Found out half way, it would leave what was done before to a caller who holds the transaction. */
+    #[Test]
+    public function what_sqlite_cannot_do_is_refused_before_anything_is_done(): void
+    {
+        $pdo = new \PDO('sqlite::memory:');
+        $pdo->exec('CREATE TABLE orders (id INTEGER PRIMARY KEY)');
+        $pdo->beginTransaction();
+        $plan = new ExecutionPlan();
+        $plan->addOperation(new DdlOperation('ALTER TABLE orders ADD COLUMN note TEXT', DdlOperationType::AddColumn, 'orders', false, 'Add column'));
+        $plan->addOperation(new DdlOperation('-- SQLITE_ALTER_COLUMN:orders:id', DdlOperationType::AlterColumn, 'orders', false, 'Alter column'));
+
+        try {
+            (new SyncEngine(new SingleConnectionAdapter($pdo, '3.54.1')))->execute($plan);
+            $refused = '';
+        } catch (\RuntimeException $e) {
+            $refused = $e->getMessage();
+        }
+
+        self::assertSame('SQLite sync requires table recreation for unsupported operation: Alter column', $refused);
+        $columns = $pdo->query("SELECT name FROM pragma_table_info('orders')");
+        self::assertInstanceOf(\PDOStatement::class, $columns);
+        self::assertSame(['id'], $columns->fetchAll(\PDO::FETCH_COLUMN));
+        self::assertTrue($pdo->inTransaction(), 'the transaction is still the caller\'s');
+    }
+
     /** Another type needs the table recreated: refused, and nothing else of the plan is done either. */
     #[Test]
     public function another_type_is_refused_and_changes_nothing(): void
@@ -226,6 +254,8 @@ final class SqliteKeepsWhatTheCodeDroppedTest extends TestCase
     #[TestWith([[], '3.52.9', ['-- SQLITE_ALTER_COLUMN:orders:x']])]
     #[TestWith([[], '3.53.0', ['ALTER TABLE "orders" ALTER COLUMN "x" DROP NOT NULL']])]
     #[TestWith([['default' => 'NULL'], '3.53.0', ['ALTER TABLE "orders" ALTER COLUMN "x" DROP NOT NULL']])]
+    #[TestWith([['default' => '( null )'], '3.53.0', ['ALTER TABLE "orders" ALTER COLUMN "x" DROP NOT NULL']])]
+    #[TestWith([['default' => "('NULL')"], '3.41.0', []])]
     #[TestWith([['key' => true], '3.53.0', ['-- SQLITE_ALTER_COLUMN:orders:x']])]
     #[TestWith([['key' => true, 'default' => "''"], '3.53.0', ['-- SQLITE_ALTER_COLUMN:orders:x']])]
     public function what_is_done_to_a_column_that_stays(array $is, string $version, array $sql): void

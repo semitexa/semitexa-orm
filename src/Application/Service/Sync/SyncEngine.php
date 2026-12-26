@@ -411,6 +411,13 @@ class SyncEngine
         bool $isSqlite,
         ?\PDO $txConnection = null,
     ): array {
+        // Before anything is done: a caller who holds the transaction would be left with half of the plan.
+        foreach ($isSqlite ? $operations : [] as $operation) {
+            if ($this->isSqlitePlaceholder($operation->sql)) {
+                throw new \RuntimeException("SQLite sync requires table recreation for unsupported operation: {$operation->description}");
+            }
+        }
+
         $executed = [];
         // A transaction the caller holds is the boundary; only one this call opened is ended by it.
         $useTransaction = $useTransaction && !($adapter instanceof ReportsOpenTransactionInterface && $adapter->inTransaction());
@@ -422,12 +429,6 @@ class SyncEngine
             }
 
             foreach ($operations as $operation) {
-                if ($isSqlite && $this->isSqlitePlaceholder($operation->sql)) {
-                    throw new \RuntimeException(
-                        "SQLite sync requires table recreation for unsupported operation: {$operation->description}",
-                    );
-                }
-
                 try {
                     $adapter->execute($operation->sql);
                 } catch (ConstraintViolationException $e) {
