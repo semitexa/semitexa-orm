@@ -72,4 +72,9 @@ final class MysqlDialect implements SqlDialect
     {
         return true;
     }
+
+    public function hasComments(): bool
+    {
+        return true;
+    }
 }

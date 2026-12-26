@@ -22,6 +22,7 @@ use Semitexa\Orm\Domain\Model\DbColumnState;
 use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
 use Semitexa\Orm\Domain\Model\TableDefinition;
+use Semitexa\Orm\Exception\ConstraintViolationException;
 
 class SyncEngine
 {
@@ -87,7 +88,7 @@ class SyncEngine
                 $isDestructive = $this->isAlterDestructive($changes);
 
                 $plan->addOperation(new DdlOperation(
-                    sql: $this->generateAlterColumn($tableName, $column),
+                    sql: $this->generateAlterColumn($tableName, $column, $changes),
                     type: DdlOperationType::AlterColumn,
                     tableName: $tableName,
                     isDestructive: $isDestructive,
@@ -223,6 +224,11 @@ class SyncEngine
                 $comment    = $colInfo['comment'];
                 $dbState    = $colInfo['dbState'];
 
+                if ($this->isSqlite()) {
+                    (new SqliteColumnPlan($this->adapter))->leave($plan, $tableName, $dbState);
+                    continue;
+                }
+
                 if ($comment !== self::DEPRECATED_COMMENT) {
                     // Column was not previously marked as deprecated → block drop, add deprecation comment instead.
                     // MODIFY COLUMN requires the full column definition — reconstruct it from DbColumnState.
@@ -235,10 +241,9 @@ class SyncEngine
                     ));
                 } else {
                     // Column was already deprecated → safe to drop
-                    $q = $this->quoteChar();
                     $plan->addOperation(new DdlOperation(
-                        sql: 'ALTER TABLE ' . SqlIdentifier::quote($tableName, $q)
-                            . ' DROP COLUMN ' . SqlIdentifier::quote($columnName, $q),
+                        sql: 'ALTER TABLE ' . SqlIdentifier::quote($tableName)
+                            . ' DROP COLUMN ' . SqlIdentifier::quote($columnName),
                         type: DdlOperationType::DropColumn,
                         tableName: $tableName,
                         isDestructive: true,
@@ -251,8 +256,8 @@ class SyncEngine
         // 8. DROP FOREIGN KEYs (destructive — must happen before DROP TABLE/COLUMN)
         foreach ($diff->getDropForeignKeys() as $entry) {
             if ($this->isSqlite()) {
-                // SQLite: FK constraints cannot be dropped separately.
-                // Table recreation would be needed — skip for now.
+                // SQLite: a FK constraint cannot be dropped without the table recreated.
+                $plan->leave("foreign key '{$entry['constraintName']}' of '{$entry['table']}', still in force");
                 continue;
             }
             $plan->addOperation(new DdlOperation(
@@ -268,29 +273,20 @@ class SyncEngine
         // 9. DROP TABLEs — two-phase logic (destructive)
         foreach ($diff->getDropTables() as $dbTable) {
             $tableName = $dbTable->name;
-            $q = $this->quoteChar();
+            if ($this->isSqlite()) {
+                $plan->leave("table '{$tableName}', with its data");
+                continue;
+            }
             if ($dbTable->tableComment !== self::DEPRECATED_COMMENT) {
-                if ($this->isSqlite()) {
-                    // SQLite lacks table comments, so do not drop the table implicitly.
-                    // Force an explicit/manual follow-up instead of risking silent data loss.
-                    $plan->addOperation(new DdlOperation(
-                        sql: "-- SQLITE_DROP_TABLE_REQUIRES_MANUAL_REVIEW:{$tableName}",
-                        type: DdlOperationType::AlterColumn,
-                        tableName: $tableName,
-                        isDestructive: false,
-                        description: "Manual review required before dropping SQLite table '{$tableName}'",
-                    ));
-                } else {
-                    // Table was not previously marked as deprecated → block drop, add deprecation comment instead.
-                    $plan->addOperation(new DdlOperation(
-                        sql: 'ALTER TABLE ' . SqlIdentifier::quote($tableName)
-                            . " COMMENT '" . self::DEPRECATED_COMMENT . "'",
-                        type: DdlOperationType::AlterColumn,
-                        tableName: $tableName,
-                        isDestructive: false,
-                        description: "Mark table '{$tableName}' as deprecated (two-phase drop, phase 1)",
-                    ));
-                }
+                // Table was not previously marked as deprecated → block drop, add deprecation comment instead.
+                $plan->addOperation(new DdlOperation(
+                    sql: 'ALTER TABLE ' . SqlIdentifier::quote($tableName)
+                        . " COMMENT '" . self::DEPRECATED_COMMENT . "'",
+                    type: DdlOperationType::AlterColumn,
+                    tableName: $tableName,
+                    isDestructive: false,
+                    description: "Mark table '{$tableName}' as deprecated (two-phase drop, phase 1)",
+                ));
             } else {
                 // Table was already deprecated → safe to drop
                 $plan->addOperation(new DdlOperation(
@@ -415,6 +411,13 @@ class SyncEngine
         bool $isSqlite,
         ?\PDO $txConnection = null,
     ): array {
+        // Before anything is done: a caller who holds the transaction would be left with half of the plan.
+        foreach ($isSqlite ? $operations : [] as $operation) {
+            if ($this->isSqlitePlaceholder($operation->sql)) {
+                throw new \RuntimeException("SQLite sync requires table recreation for unsupported operation: {$operation->description}");
+            }
+        }
+
         $executed = [];
         // A transaction the caller holds is the boundary; only one this call opened is ended by it.
         $useTransaction = $useTransaction && !($adapter instanceof ReportsOpenTransactionInterface && $adapter->inTransaction());
@@ -426,13 +429,12 @@ class SyncEngine
             }
 
             foreach ($operations as $operation) {
-                if ($isSqlite && $this->isSqlitePlaceholder($operation->sql)) {
-                    throw new \RuntimeException(
-                        "SQLite sync requires table recreation for unsupported operation: {$operation->description}",
-                    );
+                try {
+                    $adapter->execute($operation->sql);
+                } catch (ConstraintViolationException $e) {
+                    // Of a NOT NULL that rows break SQLite says "constraint failed" and no more: say which change that was.
+                    throw new ConstraintViolationException("{$operation->description}: {$e->getMessage()}", $e->sqlState, $e->driverCode, $e);
                 }
-
-                $adapter->execute($operation->sql);
                 $executed[] = $operation;
             }
 
@@ -612,13 +614,11 @@ class SyncEngine
         return 'ALTER TABLE ' . SqlIdentifier::quote($tableName, $q) . " ADD COLUMN {$ddl}";
     }
 
-    private function generateAlterColumn(string $tableName, ColumnDefinition $col): string
+    /** @param string[] $changes */
+    private function generateAlterColumn(string $tableName, ColumnDefinition $col, array $changes): string
     {
         if ($this->isSqlite()) {
-            // SQLite has very limited ALTER TABLE support.
-            // For column alterations, we need to recreate the table.
-            // This is handled specially in the execution phase.
-            return "-- SQLITE_ALTER_COLUMN:{$tableName}:{$col->name}";
+            return (new SqliteColumnPlan($this->adapter))->alter($tableName, $col, $changes);
         }
 
         $ddl = $this->generateColumnDdl($col);
@@ -636,12 +636,6 @@ class SyncEngine
      */
     private function generateDeprecationDdl(string $tableName, DbColumnState $col): string
     {
-        if ($this->isSqlite()) {
-            // SQLite doesn't support column comments.
-            // We skip deprecation marking for SQLite.
-            return "-- SQLITE_DEPRECATION_NOT_SUPPORTED";
-        }
-
         // columnType from INFORMATION_SCHEMA is the authoritative full type string
         // (e.g. "varchar(255)", "decimal(10,2)", "tinyint(1)") — use it verbatim.
         $null    = $col->nullable ? 'NULL' : 'NOT NULL';

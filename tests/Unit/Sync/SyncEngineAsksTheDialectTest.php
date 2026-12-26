@@ -70,7 +70,9 @@ final class SyncEngineAsksTheDialectTest extends TestCase
         try {
             $engine->execute($engine->buildPlan(self::replaceKeyWithCode()), allowDestructive: true);
             self::fail('the recreate under duplicates must fail');
-        } catch (ConstraintViolationException) {
+        } catch (ConstraintViolationException $e) {
+            self::assertStringStartsWith("Recreate index 'idx_items_key' on 'items': SQLSTATE[23000]", $e->getMessage());
+            self::assertSame(['23000', 19], [$e->sqlState, $e->driverCode]);
         }
 
         self::assertSame(['idx_items_key'], self::indexNames($pdo));
