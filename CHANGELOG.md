@@ -5,6 +5,12 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- On MySQL a column that the code no longer has, and that has to be given, let `orm:sync` pass and every insert after it fail (`1364 Field … doesn't have a default value`), until a later sync dropped the column. It may be empty now from the sync that marks it for the drop, one marked by an earlier version from the next sync on; the rows there are keep their values. A primary key's column still has to be given. On a large table that sync takes longer: MySQL rebuilds the table, while it can be read and written.
+- When the code has such a column back and a row has no value for it, `orm:sync` names the column and says how many rows lack it. MySQL's own words for that are "Data truncated", "Invalid use of NULL value" or "used in a foreign key constraint".
+
 ## 2026.12.26.1220 — 2026-12-26
 
 ### Fixed

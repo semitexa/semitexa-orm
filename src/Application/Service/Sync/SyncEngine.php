@@ -18,7 +18,6 @@ use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Domain\Model\ColumnDefinition;
-use Semitexa\Orm\Domain\Model\DbColumnState;
 use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
 use Semitexa\Orm\Domain\Model\TableDefinition;
@@ -93,6 +92,7 @@ class SyncEngine
                     tableName: $tableName,
                     isDestructive: $isDestructive,
                     description: "Alter column '{$column->name}' in '{$tableName}': " . implode(', ', $changes),
+                    hasToHaveValue: $column->nullable ? null : $column->name,
                 ));
             }
         }
@@ -220,36 +220,8 @@ class SyncEngine
         // 7. DROP COLUMNs — two-phase logic (destructive)
         foreach ($diff->getDropColumns() as $tableName => $columns) {
             foreach ($columns as $colInfo) {
-                $columnName = $colInfo['name'];
-                $comment    = $colInfo['comment'];
-                $dbState    = $colInfo['dbState'];
-
-                if ($this->isSqlite()) {
-                    (new SqliteColumnPlan($this->adapter))->leave($plan, $tableName, $dbState);
-                    continue;
-                }
-
-                if ($comment !== self::DEPRECATED_COMMENT) {
-                    // Column was not previously marked as deprecated → block drop, add deprecation comment instead.
-                    // MODIFY COLUMN requires the full column definition — reconstruct it from DbColumnState.
-                    $plan->addOperation(new DdlOperation(
-                        sql: $this->generateDeprecationDdl($tableName, $dbState),
-                        type: DdlOperationType::AlterColumn,
-                        tableName: $tableName,
-                        isDestructive: false,
-                        description: "Mark column '{$columnName}' in '{$tableName}' as deprecated (two-phase drop, phase 1)",
-                    ));
-                } else {
-                    // Column was already deprecated → safe to drop
-                    $plan->addOperation(new DdlOperation(
-                        sql: 'ALTER TABLE ' . SqlIdentifier::quote($tableName)
-                            . ' DROP COLUMN ' . SqlIdentifier::quote($columnName),
-                        type: DdlOperationType::DropColumn,
-                        tableName: $tableName,
-                        isDestructive: true,
-                        description: "Drop deprecated column '{$columnName}' from '{$tableName}' (two-phase drop, phase 2)",
-                    ));
-                }
+                $columnPlan = $this->isSqlite() ? new SqliteColumnPlan($this->adapter) : new MySqlColumnPlan();
+                $columnPlan->leave($plan, $tableName, $colInfo['dbState']);
             }
         }
 
@@ -431,9 +403,8 @@ class SyncEngine
             foreach ($operations as $operation) {
                 try {
                     $adapter->execute($operation->sql);
-                } catch (ConstraintViolationException $e) {
-                    // Of a NOT NULL that rows break SQLite says "constraint failed" and no more: say which change that was.
-                    throw new ConstraintViolationException("{$operation->description}: {$e->getMessage()}", $e->sqlState, $e->driverCode, $e);
+                } catch (ConstraintViolationException|\PDOException $e) {
+                    throw RefusedOperation::because($e, $operation, $adapter);
                 }
                 $executed[] = $operation;
             }
@@ -622,35 +593,6 @@ class SyncEngine
         }
 
         $ddl = $this->generateColumnDdl($col);
-
-        return 'ALTER TABLE ' . SqlIdentifier::quote($tableName) . " MODIFY COLUMN {$ddl}";
-    }
-
-    /**
-     * Generate MODIFY COLUMN DDL that marks a live DB column as deprecated.
-     *
-     * MySQL MODIFY COLUMN requires the complete column definition — omitting
-     * the type causes MySQL to silently reset it to a default. We reconstruct
-     * the full definition from DbColumnState (the live DB snapshot read via
-     * INFORMATION_SCHEMA) and append the deprecation comment.
-     */
-    private function generateDeprecationDdl(string $tableName, DbColumnState $col): string
-    {
-        // columnType from INFORMATION_SCHEMA is the authoritative full type string
-        // (e.g. "varchar(255)", "decimal(10,2)", "tinyint(1)") — use it verbatim.
-        $null    = $col->nullable ? 'NULL' : 'NOT NULL';
-        $auto    = $col->isAutoIncrement ? ' AUTO_INCREMENT' : '';
-        $default = '';
-
-        if ($col->defaultValue !== null) {
-            $default = " DEFAULT '" . str_replace("'", "''", $col->defaultValue) . "'";
-        } elseif ($col->nullable) {
-            $default = ' DEFAULT NULL';
-        }
-
-        $comment = " COMMENT '" . self::DEPRECATED_COMMENT . "'";
-
-        $ddl = SqlIdentifier::quote($col->name) . " {$col->columnType} {$null}{$auto}{$default}{$comment}";
 
         return 'ALTER TABLE ' . SqlIdentifier::quote($tableName) . " MODIFY COLUMN {$ddl}";
     }
