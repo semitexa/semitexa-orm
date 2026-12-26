@@ -207,6 +207,78 @@ final class SchemaSyncRoundTripTest extends TestCase
         }
     }
 
+    /**
+     * MODIFY COLUMN sets a column's definition anew, so what the mark left out was gone: with the collation of `code`
+     * its two values were one, and the unique key refused the sync; CURRENT_TIMESTAMP in quotes refused it by itself.
+     */
+    #[Test]
+    public function a_column_the_code_dropped_is_marked_and_its_definition_kept(): void
+    {
+        $orm = $this->orm('mysql');
+        $database = $orm->getAdapter();
+        $columns = static function () use ($database): array {
+            $table = $database->query('SHOW CREATE TABLE sync_rt_orders')->fetchAll()[0]['Create Table'] ?? null;
+            preg_match_all('~^  `(?!id|note)(.+),$~m', is_string($table) ? $table : '', $lines);
+
+            return $lines[1];
+        };
+        try {
+            $database->execute("CREATE TABLE sync_rt_orders (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, note VARCHAR(32) NOT NULL,
+                code VARCHAR(32) COLLATE utf8mb4_bin NOT NULL, old VARCHAR(10) CHARACTER SET latin1 NOT NULL DEFAULT 'new',
+                made TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, seen DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+                said VARCHAR(40) NOT NULL DEFAULT (concat('a''b, ', ') NOT NULL')), kind ENUM('a NOT NULL','b COMMENT ''c''') NOT NULL COMMENT 'it''s \\\\ a NOT NULL, `x`\nline',
+                total INT GENERATED ALWAYS AS (length(note) + 1) STORED NOT NULL, twice INT GENERATED ALWAYS AS (length(note) * 2) VIRTUAL COMMENT 'v',
+                hidden INT NOT NULL INVISIBLE, spot POINT NOT NULL SRID 4326, items JSON NOT NULL, `we``ird, name` DECIMAL(10,2) UNSIGNED,
+                UNIQUE KEY uniq_code (code)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+            foreach (['A', 'a'] as $code) {
+                $database->execute("INSERT INTO sync_rt_orders (note, code, kind, hidden, spot, items) VALUES ('first', :code, 'a NOT NULL', 7, ST_SRID(POINT(1, 2), 4326), '[1]')", ['code' => $code]);
+            }
+            $this->apply($orm, 'mysql', SyncRoundTripCounted::class);
+
+            $mark = " COMMENT 'SEMITEXA_DEPRECATED'";
+            self::assertSame([
+                'code` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL' . $mark,
+                "old` varchar(10) CHARACTER SET latin1 COLLATE latin1_swedish_ci NOT NULL DEFAULT 'new'" . $mark,
+                'made` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP' . $mark,
+                'seen` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)' . $mark,
+                "said` varchar(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT (concat(_utf8mb4'a\\'b, ',_utf8mb4') NOT NULL'))" . $mark,
+                "kind` enum('a NOT NULL','b COMMENT ''c''') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL" . $mark,
+                'total` int GENERATED ALWAYS AS ((length(`note`) + 1)) STORED' . $mark,
+                'twice` int GENERATED ALWAYS AS ((length(`note`) * 2)) VIRTUAL' . $mark,
+                'hidden` int DEFAULT NULL /*!80023 INVISIBLE */' . $mark,
+                'spot` point /*!80003 SRID 4326 */ DEFAULT NULL' . $mark,
+                'items` json DEFAULT NULL' . $mark,
+                'we``ird, name` decimal(10,2) unsigned DEFAULT NULL' . $mark,
+            ], $columns());
+            $database->execute("INSERT INTO sync_rt_orders (note) VALUES ('second')");
+            self::assertSame([['A', 7], ['a', 7], [null, null]], array_map(static fn (array $row): array => [$row['code'], $row['hidden'] === null ? null : (is_numeric($row['hidden']) ? (int) $row['hidden'] : 'no number')], array_values($database->query('SELECT code, hidden FROM sync_rt_orders ORDER BY id')->fetchAll())));
+        } finally {
+            $database->execute('DROP TABLE IF EXISTS sync_rt_orders');
+            $orm->shutdown();
+        }
+    }
+
+    /** MySQL drops no column that a foreign key uses (1828), and the key went after it: each sync stopped there. */
+    #[Test]
+    public function a_column_goes_together_with_its_foreign_key(): void
+    {
+        $orm = $this->orm('mysql');
+        $database = $orm->getAdapter();
+        try {
+            $database->execute('CREATE TABLE sync_rt_orders (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, note VARCHAR(32) NOT NULL, parent_id BIGINT NOT NULL,
+                KEY idx_parent (parent_id), CONSTRAINT fk_sync_rt_orders_parent_id FOREIGN KEY (parent_id) REFERENCES sync_rt_orders (id))');
+            $this->apply($orm, 'mysql', SyncRoundTripCounted::class);
+            $database->execute("INSERT INTO sync_rt_orders (note) VALUES ('no parent')");
+            self::assertSame(['drop column parent_id'], $this->describe($this->diff($orm, 'mysql', SyncRoundTripCounted::class)), 'marked, and still there');
+
+            $this->apply($orm, 'mysql', SyncRoundTripCounted::class, allowDestructive: true);
+            self::assertSame([], $orm->getSyncEngine()->buildPlan($this->diff($orm, 'mysql', SyncRoundTripCounted::class))->getOperations());
+        } finally {
+            $database->execute('DROP TABLE IF EXISTS sync_rt_orders');
+            $orm->shutdown();
+        }
+    }
+
     private function orm(string $driver): OrmManager
     {
         if ($driver === 'sqlite') {
@@ -245,12 +317,12 @@ final class SchemaSyncRoundTripTest extends TestCase
     }
 
     /** @param class-string $model */
-    private function apply(OrmManager $orm, string $driver, string $model): void
+    private function apply(OrmManager $orm, string $driver, string $model, bool $allowDestructive = false): void
     {
         $engine = $orm->getSyncEngine();
         $plan = $engine->buildPlan($this->diff($orm, $driver, $model));
         self::assertSame(['sync_rt_orders'], array_values(array_unique(array_map(static fn (DdlOperation $operation): string => $operation->tableName, $plan->getOperations()))), 'another table of the database is not this test\'s to change');
-        $engine->execute($plan, allowDestructive: false);
+        $engine->execute($plan, $allowDestructive);
     }
 
     /** @param class-string $model */

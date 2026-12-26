@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Application\Service\Sync;
 
+use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Domain\Enum\DdlOperationType;
 use Semitexa\Orm\Domain\Model\DbColumnState;
@@ -17,6 +18,13 @@ use Semitexa\Orm\Domain\Model\ExecutionPlan;
  */
 final readonly class MySqlColumnPlan
 {
+    /** A string, a name, or brackets with all that stands in them: no word in one of them is the definition's own. */
+    private const WHOLE = <<<'REGEX'
+        (?<whole>'(?:[^'\\]|\\.|'')*+'|`(?:[^`]|``)*+`|"(?:[^"]|"")*+"|\((?:[^()'`"]|(?&whole))*+\))
+        REGEX;
+
+    public function __construct(private DatabaseAdapterInterface $adapter) {}
+
     public function leave(ExecutionPlan $plan, string $tableName, DbColumnState $column): void
     {
         $isMarked = $column->comment === SyncEngine::DEPRECATED_COMMENT;
@@ -26,7 +34,7 @@ final readonly class MySqlColumnPlan
 
         if (!$isMarked || $demandsValue) {
             $plan->addOperation(new DdlOperation(
-                sql: self::mark($tableName, $column, $column->nullable || $demandsValue),
+                sql: $this->mark($tableName, $column->name, letBeEmpty: $demandsValue),
                 type: DdlOperationType::AlterColumn,
                 tableName: $tableName,
                 isDestructive: false,
@@ -46,17 +54,34 @@ final readonly class MySqlColumnPlan
         }
     }
 
-    /** MODIFY COLUMN resets what it is not told: the definition is said as the database has it, the type word for word. */
-    private static function mark(string $tableName, DbColumnState $column, bool $nullable): string
+    /**
+     * MODIFY COLUMN resets what it is not told: a collation, ON UPDATE, an expression as the default. So the column is
+     * told as the database itself tells it, but for the comment, which is the mark, and for NOT NULL when it goes.
+     */
+    private function mark(string $tableName, string $columnName, bool $letBeEmpty): string
     {
-        $default = match (true) {
-            $column->defaultValue !== null => " DEFAULT '" . str_replace("'", "''", $column->defaultValue) . "'",
-            $nullable => ' DEFAULT NULL',
-            default => '',
-        };
+        $definition = preg_replace_callback(
+            '~ COMMENT ' . self::WHOLE . '|(?&whole)| NOT NULL~',
+            static fn (array $found): string => match (true) {
+                str_starts_with($found[0], ' COMMENT ') => '',
+                $found[0] === ' NOT NULL' && $letBeEmpty => ' NULL',
+                default => $found[0],
+            },
+            $this->definition($tableName, $columnName),
+        ) ?? throw new \RuntimeException("The definition of column '{$columnName}' of '{$tableName}' cannot be read: " . preg_last_error_msg());
 
-        return 'ALTER TABLE ' . SqlIdentifier::quote($tableName) . ' MODIFY COLUMN ' . SqlIdentifier::quote($column->name)
-            . " {$column->columnType} " . ($nullable ? 'NULL' : 'NOT NULL') . ($column->isAutoIncrement ? ' AUTO_INCREMENT' : '')
-            . "{$default} COMMENT '" . SyncEngine::DEPRECATED_COMMENT . "'";
+        return 'ALTER TABLE ' . SqlIdentifier::quote($tableName) . ' MODIFY COLUMN ' . SqlIdentifier::quote($columnName) . " {$definition} COMMENT '" . SyncEngine::DEPRECATED_COMMENT . "'";
+    }
+
+    private function definition(string $tableName, string $columnName): string
+    {
+        $table = $this->adapter->execute('SHOW CREATE TABLE ' . SqlIdentifier::quote($tableName))->rows[0]['Create Table'] ?? null;
+        // With ANSI_QUOTES on, the server puts names in double quotes.
+        $names = array_map(static fn (string $quote): string => preg_quote(SqlIdentifier::quote($columnName, $quote), '~'), ['`', '"']);
+        if (!is_string($table) || preg_match('~\n\s*+(?:' . implode('|', $names) . ') (?<definition>(?:' . self::WHOLE . '|[^,\n])++)~', $table, $found) !== 1) {
+            throw new \RuntimeException("SHOW CREATE TABLE does not say how column '{$columnName}' of '{$tableName}' is defined, so it cannot be marked as one that the code no longer has.");
+        }
+
+        return $found['definition'];
     }
 }

@@ -35,7 +35,20 @@ final class DriverErrorClassifier
         4031, // client disconnected due to inactivity (MySQL 8.0.24+)
     ];
 
-    public static function classify(\PDOException $e): ?DatabaseException
+    /**
+     * What a server answers when a column has to have a value from now on and a row has none. MySQL has no error of its
+     * own for that: "Invalid use of NULL value", "Data truncated" and, of a foreign key's column, "Cannot change column";
+     * SQLite says that a constraint failed. Each may mean something else too.
+     */
+    private const VALUE_MISSING_CODES = [1138, 1265, 1832, 19];
+
+    public static function mayMeanAMissingValue(?int $driverCode): bool
+    {
+        return in_array($driverCode, self::VALUE_MISSING_CODES, true);
+    }
+
+    /** @return array{?string, ?int} the SQLSTATE and the driver's own code */
+    public static function codesOf(\PDOException $e): array
     {
         // errorInfo is an untyped array: read defensively rather than casting
         // blind, so a driver that fills it with something unexpected degrades
@@ -43,8 +56,12 @@ final class DriverErrorClassifier
         $rawSqlState = $e->errorInfo[0] ?? null;
         $rawDriverCode = $e->errorInfo[1] ?? null;
 
-        $sqlState = is_scalar($rawSqlState) ? (string) $rawSqlState : null;
-        $driverCode = is_numeric($rawDriverCode) ? (int) $rawDriverCode : null;
+        return [is_scalar($rawSqlState) ? (string) $rawSqlState : null, is_numeric($rawDriverCode) ? (int) $rawDriverCode : null];
+    }
+
+    public static function classify(\PDOException $e): ?DatabaseException
+    {
+        [$sqlState, $driverCode] = self::codesOf($e);
 
         if ($driverCode === 1213 || $sqlState === '40001') {
             return new DeadlockException($e->getMessage(), $sqlState, $driverCode, $e);

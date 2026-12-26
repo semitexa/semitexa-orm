@@ -79,7 +79,24 @@ class SyncEngine
             }
         }
 
-        // 3. ALTER COLUMNs (may be safe or destructive)
+        // 3. DROP FOREIGN KEYs (destructive): what one uses can be neither changed nor dropped, nor its name used again
+        foreach ($diff->getDropForeignKeys() as $entry) {
+            if ($this->isSqlite()) {
+                // SQLite: a FK constraint cannot be dropped without the table recreated.
+                $plan->leave("foreign key '{$entry['constraintName']}' of '{$entry['table']}', still in force");
+                continue;
+            }
+            $plan->addOperation(new DdlOperation(
+                sql: 'ALTER TABLE ' . SqlIdentifier::quote($entry['table'])
+                    . ' DROP FOREIGN KEY ' . SqlIdentifier::quote($entry['constraintName']),
+                type: DdlOperationType::DropForeignKey,
+                tableName: $entry['table'],
+                isDestructive: true,
+                description: "Drop FK constraint '{$entry['constraintName']}' from '{$entry['table']}'",
+            ));
+        }
+
+        // 4. ALTER COLUMNs (may be safe or destructive)
         foreach ($diff->getAlterColumns() as $tableName => $alterations) {
             foreach ($alterations as $alteration) {
                 $column = $alteration['column'];
@@ -97,7 +114,7 @@ class SyncEngine
             }
         }
 
-        // 4. ADD FOREIGN KEYs (safe — all tables already exist at this point)
+        // 5. ADD FOREIGN KEYs (safe — all tables already exist at this point)
         foreach ($diff->getAddForeignKeys() as $fk) {
             $plan->addOperation(new DdlOperation(
                 sql: $this->generateAddForeignKey($fk),
@@ -108,7 +125,7 @@ class SyncEngine
             ));
         }
 
-        // 5–6. INDEX changes: DROP + ADD
+        // 6–7. INDEX changes: DROP + ADD
         //
         // When an index is being recreated (same name appears in both drop and add
         // lists for the same table), MySQL may refuse to drop it if a FK constraint
@@ -129,7 +146,7 @@ class SyncEngine
         // Track which add-indexes have been paired with a drop (emitted as combined DDL)
         $pairedAdds = [];
 
-        // 5. DROP INDEXes (destructive — must run before ADD to avoid duplicate key names)
+        // 6. DROP INDEXes (destructive — must run before ADD to avoid duplicate key names)
         foreach ($dropIndexes as $tableName => $indexNames) {
             foreach ($indexNames as $indexName) {
                 $key = $tableName . '.' . $indexName;
@@ -197,7 +214,7 @@ class SyncEngine
             }
         }
 
-        // 6. ADD INDEXes (safe) — skip any that were already emitted as part of a combined statement
+        // 7. ADD INDEXes (safe) — skip any that were already emitted as part of a combined statement
         foreach ($addIndexes as $tableName => $indexes) {
             foreach ($indexes as $entry) {
                 $key = $tableName . '.' . $entry['name'];
@@ -217,29 +234,12 @@ class SyncEngine
             }
         }
 
-        // 7. DROP COLUMNs — two-phase logic (destructive)
+        // 8. DROP COLUMNs — two-phase logic (destructive)
         foreach ($diff->getDropColumns() as $tableName => $columns) {
             foreach ($columns as $colInfo) {
-                $columnPlan = $this->isSqlite() ? new SqliteColumnPlan($this->adapter) : new MySqlColumnPlan();
+                $columnPlan = $this->isSqlite() ? new SqliteColumnPlan($this->adapter) : new MySqlColumnPlan($this->adapter);
                 $columnPlan->leave($plan, $tableName, $colInfo['dbState']);
             }
-        }
-
-        // 8. DROP FOREIGN KEYs (destructive — must happen before DROP TABLE/COLUMN)
-        foreach ($diff->getDropForeignKeys() as $entry) {
-            if ($this->isSqlite()) {
-                // SQLite: a FK constraint cannot be dropped without the table recreated.
-                $plan->leave("foreign key '{$entry['constraintName']}' of '{$entry['table']}', still in force");
-                continue;
-            }
-            $plan->addOperation(new DdlOperation(
-                sql: 'ALTER TABLE ' . SqlIdentifier::quote($entry['table'])
-                    . ' DROP FOREIGN KEY ' . SqlIdentifier::quote($entry['constraintName']),
-                type: DdlOperationType::DropForeignKey,
-                tableName: $entry['table'],
-                isDestructive: true,
-                description: "Drop FK constraint '{$entry['constraintName']}' from '{$entry['table']}'",
-            ));
         }
 
         // 9. DROP TABLEs — two-phase logic (destructive)
