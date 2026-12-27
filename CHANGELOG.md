@@ -5,7 +5,7 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.27.0436 — 2026-12-27
 
 ### Fixed
 - `orm:sync` makes both of two foreign keys whose names come out the same: `user.profile_image_id` and `user_profile.image_id` are both `fk_user_profile_image_id`. One of the two was left out, and no command said so. In MySQL, where a database has a name once, the key that is there keeps its own and the other gets one with a mark at its end; SQLite keeps no names. A MySQL database that lacks such a key gets it with the next `orm:sync`, which fails if rows of that table point at nothing, as with any new key.
