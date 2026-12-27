@@ -100,11 +100,14 @@ class ExecutionPlan
         return $statements;
     }
 
-    public function getSummary(): string
+    /** @param bool $allowDestructive whether the sync runs the destructive ones too: only then can one of them be refused */
+    public function getSummary(bool $allowDestructive = false): string
     {
-        $refused = count($this->getRefusedOperations());
-        $safe = count($this->getSafeOperations()) - $refused;
-        $destructive = count($this->getDestructiveOperations());
+        $refusedOnes = $this->getRefusedOperations($allowDestructive);
+        $canRun = static fn (DdlOperation $op): bool => !in_array($op, $refusedOnes, true);
+        $refused = count($refusedOnes);
+        $safe = count(array_filter($this->getSafeOperations(), $canRun));
+        $destructive = count(array_filter($this->getDestructiveOperations(), $canRun));
         $lines = [];
 
         if ($safe > 0) {

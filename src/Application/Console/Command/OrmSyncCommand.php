@@ -122,7 +122,7 @@ class OrmSyncCommand extends BaseCommand
         $syncEngine = $orm->getSyncEngine();
         $plan = $syncEngine->buildPlan($diff);
 
-        $io->text($plan->getSummary());
+        $io->text($plan->getSummary($allowDestructive));
         $io->newLine();
 
         // Show plan details

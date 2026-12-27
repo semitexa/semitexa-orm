@@ -288,7 +288,7 @@ final class SqliteKeepsWhatTheCodeDroppedTest extends TestCase
         self::assertStringContainsString('Destructive operations will be skipped.', $said);
 
         $said = $this->refused($code, ['--dry-run' => true, '--allow-destructive' => true]);
-        self::assertMatchesRegularExpression("~Refused operations: -+ \\[\w+\\] Alter column 'note' in 'kept_orders': type: varchar\\(32\\) → int Safe operations: ~u", $said);
+        self::assertMatchesRegularExpression("~ Safe operations: 1 Refused operations: 1 \\([^)]+\\) Refused operations: -+ \\[\w+\\] Alter column 'note' in 'kept_orders': type: varchar\\(32\\) → int Safe operations: ~u", $said);
         self::assertSame(1, substr_count($said, "Alter column 'note'"));
     }
 
