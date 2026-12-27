@@ -59,6 +59,20 @@ class ExecutionPlan
         ));
     }
 
+    /**
+     * What the sync refuses, before it does anything: the changes this database cannot make in an existing table, among
+     * those the sync would run.
+     *
+     * @return list<DdlOperation>
+     */
+    public function getRefusedOperations(bool $allowDestructive = false): array
+    {
+        return array_values(array_filter(
+            $this->operations,
+            static fn (DdlOperation $op): bool => $op->isRefused() && ($allowDestructive || !$op->isDestructive),
+        ));
+    }
+
     public function isEmpty(): bool
     {
         return $this->operations === [];
@@ -86,14 +100,21 @@ class ExecutionPlan
         return $statements;
     }
 
-    public function getSummary(): string
+    /** @param bool $allowDestructive whether the sync runs the destructive ones too: only then can one of them be refused */
+    public function getSummary(bool $allowDestructive = false): string
     {
-        $safe = count($this->getSafeOperations());
-        $destructive = count($this->getDestructiveOperations());
+        $refusedOnes = $this->getRefusedOperations($allowDestructive);
+        $canRun = static fn (DdlOperation $op): bool => !in_array($op, $refusedOnes, true);
+        $refused = count($refusedOnes);
+        $safe = count(array_filter($this->getSafeOperations(), $canRun));
+        $destructive = count(array_filter($this->getDestructiveOperations(), $canRun));
         $lines = [];
 
         if ($safe > 0) {
             $lines[] = "Safe operations: {$safe}";
+        }
+        if ($refused > 0) {
+            $lines[] = "Refused operations: {$refused} (SQLite cannot make them in an existing table, and the sync does nothing while the plan holds one)";
         }
         if ($destructive > 0) {
             $lines[] = "Destructive operations: {$destructive} (require --allow-destructive)";

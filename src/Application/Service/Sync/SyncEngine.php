@@ -385,7 +385,7 @@ class SyncEngine
     ): array {
         // Before anything is done: a caller who holds the transaction would be left with half of the plan.
         foreach ($isSqlite ? $operations : [] as $operation) {
-            if ($this->isSqlitePlaceholder($operation->sql)) {
+            if ($operation->isRefused()) {
                 throw new \RuntimeException("SQLite sync requires table recreation for unsupported operation: {$operation->description}");
             }
         }
@@ -438,14 +438,6 @@ class SyncEngine
         $this->auditLogger?->log($executed);
 
         return $executed;
-    }
-
-    /**
-     * Check if SQL is a SQLite placeholder for unsupported operations.
-     */
-    private function isSqlitePlaceholder(string $sql): bool
-    {
-        return str_starts_with($sql, '-- SQLITE_');
     }
 
     private function generateCreateTable(TableDefinition $table): string

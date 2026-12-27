@@ -17,4 +17,10 @@ readonly class DdlOperation
         public string $description,
         public ?string $hasToHaveValue = null,
     ) {}
+
+    /** A change SQLite makes in no existing table: the plan names it in place of a statement, and the sync refuses such a plan whole. */
+    public function isRefused(): bool
+    {
+        return str_starts_with($this->sql, '-- SQLITE_');
+    }
 }
