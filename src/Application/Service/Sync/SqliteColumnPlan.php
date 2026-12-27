@@ -12,10 +12,12 @@ use Semitexa\Orm\Domain\Model\ColumnDefinition;
 use Semitexa\Orm\Domain\Model\DbColumnState;
 use Semitexa\Orm\Domain\Model\DdlOperation;
 use Semitexa\Orm\Domain\Model\ExecutionPlan;
+use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
+use Semitexa\Orm\Domain\Model\SchemaDiff;
 
 /**
- * What a plan does with a column that a SQLite table already has. SQLite changes one thing about it in place, since
- * 3.53: whether it may be empty. Anything else needs the table recreated, which sync does not do: that is planned as
+ * What a plan does with a column that a SQLite table already has, and with the foreign key of one it gets. SQLite changes
+ * one thing about a column in place, since 3.53: whether it may be empty. Anything else needs the table recreated, which sync does not do: that is planned as
  * a statement SQLite cannot run. When it comes to running it, {@see SyncEngine::execute()} refuses the whole plan.
  */
 final readonly class SqliteColumnPlan
@@ -23,6 +25,35 @@ final readonly class SqliteColumnPlan
     private const CHANGES_NOT_NULL_SINCE = '3.53.0';
 
     public function __construct(private DatabaseAdapterInterface $adapter) {}
+
+    /**
+     * The foreign keys that new columns bring with them. SQLite gives none to a column that is there, and one to a column
+     * it adds only when every row may begin without a value in it.
+     *
+     * @return array<string, ForeignKeyDefinition> by "<table>.<column>"
+     */
+    public static function keysOfNewColumns(SchemaDiff $diff): array
+    {
+        $keys = [];
+        foreach ($diff->getAddForeignKeys() as $key) {
+            foreach ($diff->getAddColumns()[$key->table] ?? [] as $column) {
+                if ($column->name === $key->column && $column->nullable && $column->default === null) {
+                    $keys["{$key->table}.{$key->column}"] = $key;
+                }
+            }
+        }
+
+        return $keys;
+    }
+
+    /** What a foreign key says after its column: in SQLite it belongs to the definition of the table or of the column. */
+    public function references(ForeignKeyDefinition $key): string
+    {
+        $q = DialectResolver::for($this->adapter)->identifierQuote();
+
+        return ' REFERENCES ' . SqlIdentifier::quote($key->referencedTable, $q) . '(' . SqlIdentifier::quote($key->referencedColumn, $q) . ')'
+            . " ON DELETE {$key->onDelete->value} ON UPDATE {$key->onUpdate->value}";
+    }
 
     /** @param string[] $changes what the comparator found, "nullable: …", "type: …", "default: …" */
     public function alter(string $tableName, ColumnDefinition $column, array $changes): string

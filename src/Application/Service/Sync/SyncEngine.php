@@ -67,14 +67,16 @@ class SyncEngine
         }
 
         // 2. ADD COLUMNs (safe)
+        $withColumns = $this->isSqlite() ? SqliteColumnPlan::keysOfNewColumns($diff) : [];
         foreach ($diff->getAddColumns() as $tableName => $columns) {
             foreach ($columns as $column) {
+                $key = $withColumns["{$tableName}.{$column->name}"] ?? null;
                 $plan->addOperation(new DdlOperation(
-                    sql: $this->generateAddColumn($tableName, $column),
+                    sql: $this->generateAddColumn($tableName, $column) . ($key === null ? '' : (new SqliteColumnPlan($this->adapter))->references($key)),
                     type: DdlOperationType::AddColumn,
                     tableName: $tableName,
                     isDestructive: false,
-                    description: "Add column '{$column->name}' to '{$tableName}'",
+                    description: "Add column '{$column->name}' to '{$tableName}'" . ($key === null ? '' : " with its foreign key to '{$key->referencedTable}'"),
                 ));
             }
         }
@@ -116,6 +118,9 @@ class SyncEngine
 
         // 5. ADD FOREIGN KEYs (safe — all tables already exist at this point)
         foreach ($diff->getAddForeignKeys() as $fk) {
+            if (in_array($fk, $withColumns, true)) {
+                continue;
+            }
             $plan->addOperation(new DdlOperation(
                 sql: $this->generateAddForeignKey($fk),
                 type: DdlOperationType::AddForeignKey,
@@ -479,11 +484,7 @@ class SyncEngine
         // Add inline FK constraints for SQLite (must be in CREATE TABLE)
         if ($isSqlite) {
             foreach ($table->getForeignKeys() as $fk) {
-                $d = $this->quoteChar();
-                $lines[] = '  FOREIGN KEY (' . SqlIdentifier::quote($fk->column, $d) . ') REFERENCES '
-                    . SqlIdentifier::quote($fk->referencedTable, $d)
-                    . '(' . SqlIdentifier::quote($fk->referencedColumn, $d) . ')'
-                    . " ON DELETE {$fk->onDelete->value} ON UPDATE {$fk->onUpdate->value}";
+                $lines[] = '  FOREIGN KEY (' . SqlIdentifier::quote($fk->column, $this->quoteChar()) . ')' . (new SqliteColumnPlan($this->adapter))->references($fk);
             }
         }
 
