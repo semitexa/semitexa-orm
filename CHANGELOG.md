@@ -5,6 +5,11 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- Rows made one after another are read back in that order when they are ordered by their ids. Ids made within one millisecond (`Uuid7::generate()`) were in no order, so two rows of one request could change places: a question and its answer in a chat, two entries of a journal. Each id is greater now than the one made before it in the same process, also when the clock stands still or steps back; between processes the order is that of their clocks, below the millisecond too, but for one whose clock was set back: its ids go on from the last one until the clock has caught up. Ids already stored stay as they are.
+
 ## 2026.12.26.2232 — 2026-12-26
 
 ### Fixed
