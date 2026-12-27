@@ -40,4 +40,18 @@ final class SyncEngineOrderTest extends TestCase
             array_map(static fn (DdlOperation $operation): DdlOperationType => $operation->type, $plan->getOperations()),
         );
     }
+
+    /** MySQL 8 reads the REFERENCES of a column and makes no foreign key of it, without a word: there the key is made apart. */
+    #[Test]
+    public function on_mysql_a_new_column_and_its_foreign_key_are_two_statements(): void
+    {
+        $diff = new SchemaDiff();
+        $diff->addAddColumn('orders', new ColumnDefinition(name: 'customer_id', type: MySqlType::Bigint, phpType: 'int', nullable: true));
+        $diff->addForeignKey(new ForeignKeyDefinition('orders', 'customer_id', 'customers', 'id', ForeignKeyAction::SetNull, ForeignKeyAction::Cascade));
+
+        self::assertSame([
+            'ALTER TABLE `orders` ADD COLUMN `customer_id` BIGINT NULL DEFAULT NULL',
+            'ALTER TABLE `orders` ADD CONSTRAINT `fk_orders_customer_id` FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE SET NULL ON UPDATE CASCADE',
+        ], (new SyncEngine($this->createStub(DatabaseAdapterInterface::class)))->buildPlan($diff)->toSqlStatements());
+    }
 }

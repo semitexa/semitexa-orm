@@ -8,6 +8,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ## Unreleased
 
 ### Fixed
+- On SQLite a class can get a relation with a new column. `orm:sync` refused the whole plan for its foreign key ("requires table recreation"), so such a release could not be published there. A new column that may be empty, and has no default, brings its key along. A key on a column that is there, or on a new one that has to be given or has a default, is refused as before.
 - On SQLite `orm:sync --dry-run` listed a change the sync refuses (another default of a column, a foreign key of a table that is there) among the safe ones and ended with success. It names such changes under "Refused operations" and ends with an error, as the sync itself does. `orm:status` counts them apart too.
 - Rows made one after another are read back in that order when they are ordered by their ids. Ids made within one millisecond (`Uuid7::generate()`) were in no order, so two rows of one request could change places: a question and its answer in a chat, two entries of a journal. Each id is greater now than the one made before it in the same process, also when the clock stands still or steps back; between processes the order is that of their clocks, below the millisecond too, but for one whose clock was set back: its ids go on from the last one until the clock has caught up. Ids already stored stay as they are.
 
