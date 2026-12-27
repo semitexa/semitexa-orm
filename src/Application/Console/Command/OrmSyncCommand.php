@@ -9,6 +9,7 @@ use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Console\BaseCommand;
 use Semitexa\Orm\Application\Service\Connection\ConnectionRegistry;
 use Semitexa\Orm\Application\Service\Sync\SchemaSyncLock;
+use Semitexa\Orm\Domain\Model\DdlOperation;
 use Semitexa\Orm\OrmManager;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -125,8 +126,17 @@ class OrmSyncCommand extends BaseCommand
         $io->newLine();
 
         // Show plan details
-        $safeOps = $plan->getSafeOperations();
-        $destructiveOps = $plan->getDestructiveOperations();
+        $refusedOps = $plan->getRefusedOperations($allowDestructive);
+        $canRun = static fn (DdlOperation $op): bool => !in_array($op, $refusedOps, true);
+        $safeOps = array_filter($plan->getSafeOperations(), $canRun);
+        $destructiveOps = array_filter($plan->getDestructiveOperations(), $canRun);
+
+        if ($refusedOps !== []) {
+            $io->section('Refused operations:');
+            foreach ($refusedOps as $op) {
+                $io->text("  <fg=red>[{$op->type->value}]</> {$op->description}");
+            }
+        }
 
         if ($safeOps !== []) {
             $io->section('Safe operations:');
@@ -163,6 +173,11 @@ class OrmSyncCommand extends BaseCommand
         // Execute if not dry-run
         if ($dryRun) {
             $io->note('Dry run mode — no changes applied.');
+            if ($refusedOps !== []) {
+                $io->error('The sync would refuse this plan and change nothing: SQLite cannot make the refused operations in an existing table.');
+
+                return Command::FAILURE;
+            }
 
             return Command::SUCCESS;
         }

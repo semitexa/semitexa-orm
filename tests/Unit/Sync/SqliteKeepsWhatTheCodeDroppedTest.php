@@ -90,6 +90,21 @@ final readonly class KeptOrdersCounted
     ) {}
 }
 
+/** Another default takes nothing away, and SQLite still cannot give it to a column that is there. */
+#[FromTable(name: 'kept_orders')]
+final readonly class KeptOrdersWithADefaultNote
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'auto')]
+        #[Column(type: MySqlType::Bigint)]
+        public ?int $id,
+        #[Column(name: 'phone', type: MySqlType::Varchar, length: 32, nullable: true)]
+        public ?string $phone = null,
+        #[Column(name: 'note', type: MySqlType::Varchar, length: 32, default: 'none')]
+        public string $note = 'none',
+    ) {}
+}
+
 #[FromTable(name: 'kept_items')]
 final readonly class KeptItems
 {
@@ -242,6 +257,39 @@ final class SqliteKeepsWhatTheCodeDroppedTest extends TestCase
         self::assertStringContainsString("requires table recreation for unsupported operation: Alter column 'note' in 'kept_orders': type: varchar(32) → int", $said);
         self::assertTrue($this->isRequired('city'));
         self::assertSame([['kept_orders']], $this->rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"));
+    }
+
+    /** Whoever asks before a release hears what the release will hear: no, and why. */
+    #[Test]
+    public function a_dry_run_names_what_the_sync_will_refuse_and_does_not_end_well(): void
+    {
+        $this->sync([KeptOrders::class]);
+        $change = "Alter column 'note' in 'kept_orders': default: none → 'none'";
+
+        $said = $this->refused([KeptOrdersWithADefaultNote::class], ['--dry-run' => true]);
+        self::assertStringContainsString('Safe operations: 1 Refused operations: 1 (', $said);
+        self::assertMatchesRegularExpression('~Refused operations: -+ \\[\w+\\] ' . preg_quote($change, '~') . ' Safe operations: -+ \\[\w+\\] Add column \'phone\'~u', $said);
+        self::assertStringContainsString('The sync would refuse this plan and change nothing', $said);
+        self::assertSame(1, substr_count($said, $change), 'named once, and not as safe');
+
+        self::assertStringContainsString("requires table recreation for unsupported operation: {$change}", $this->refused([KeptOrdersWithADefaultNote::class]));
+        self::assertSame([['id'], ['note']], $this->rows("SELECT name FROM pragma_table_info('kept_orders')"));
+    }
+
+    /** Without the word for it such a change is left out, so the sync does the rest and the dry run says so. */
+    #[Test]
+    public function a_dry_run_refuses_a_destructive_change_only_when_it_is_asked_for(): void
+    {
+        $this->sync([KeptOrders::class]);
+        $code = [KeptOrdersCounted::class, KeptItems::class];
+
+        $said = $this->sync($code, ['--dry-run' => true]);
+        self::assertStringContainsString('Safe operations: 1 Destructive operations: 1 (require --allow-destructive)', $said);
+        self::assertStringContainsString('Destructive operations will be skipped.', $said);
+
+        $said = $this->refused($code, ['--dry-run' => true, '--allow-destructive' => true]);
+        self::assertMatchesRegularExpression("~Refused operations: -+ \\[\w+\\] Alter column 'note' in 'kept_orders': type: varchar\\(32\\) → int Safe operations: ~u", $said);
+        self::assertSame(1, substr_count($said, "Alter column 'note'"));
     }
 
     /**
