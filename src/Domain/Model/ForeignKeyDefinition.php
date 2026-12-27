@@ -31,13 +31,21 @@ final readonly class ForeignKeyDefinition
     }
 
     /**
-     * The same key under a name that no other key comes to. The usual one can be another's too:
-     * user.profile_image_id and user_profile.image_id are both fk_user_profile_image_id.
+     * The same key under each name it can have, in the order they are tried. The usual one can be another's too:
+     * user.profile_image_id and user_profile.image_id are both fk_user_profile_image_id. The next hardly ever is.
+     *
+     * @return non-empty-list<self>
      */
-    public function namedApart(): self
+    public function underEachName(): array
+    {
+        return [$this, $this->namedApart(), $this->namedApart(2)];
+    }
+
+    public function namedApart(int $mark = 1): self
     {
         // MySQL has room for 64 characters, and one column whatever the case of its name. Neither part can hold a null byte.
-        $name = mb_substr("fk_{$this->table}_{$this->column}", 0, 55) . '_' . substr(hash('sha256', $this->table . "\0" . strtolower($this->column)), 0, 8);
+        $of = $this->table . "\0" . strtolower($this->column) . ($mark > 1 ? "\0{$mark}" : '');
+        $name = mb_substr("fk_{$this->table}_{$this->column}", 0, 55) . '_' . substr(hash('sha256', $of), 0, 8);
 
         return new self($this->table, $this->column, $this->referencedTable, $this->referencedColumn, $this->onDelete, $this->onUpdate, $name);
     }

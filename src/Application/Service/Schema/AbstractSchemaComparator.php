@@ -215,7 +215,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
         }
 
         foreach ($codeKeys as $at => $key) {
-            foreach ([$key, $key->namedApart()] as $named) {
+            foreach ($key->underEachName() as $named) {
                 $name = strtolower($named->constraintName());
                 $db = $there[$at][$name] ?? null;
                 if ($db === null) {
@@ -236,7 +236,11 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
             if (isset($newTables[$key->table])) {
                 continue;
             }
-            $new = isset($names[strtolower($key->constraintName())]) ? $key->namedApart() : $key;
+            foreach ($key->underEachName() as $new) {
+                if (!isset($names[strtolower($new->constraintName())])) {
+                    break;
+                }
+            }
             $names[strtolower($new->constraintName())] = true;
             $diff->addForeignKey($new);
         }

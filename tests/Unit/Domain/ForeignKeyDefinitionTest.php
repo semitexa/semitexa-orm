@@ -24,6 +24,10 @@ final class ForeignKeyDefinitionTest extends TestCase
             $user->namedApart()->namedApart()->constraintName(), $user->namedApart()->table, $user->namedApart()->column, $user->namedApart()->referencedTable,
             $user->namedApart()->referencedColumn, $user->namedApart()->onDelete, $user->namedApart()->onUpdate,
         ], 'the rest of it is the same key');
+        self::assertSame(
+            ['fk_user_profile_image_id', 'fk_user_profile_image_id_c3a5b0bb', 'fk_user_profile_image_id_9a06e16e'],
+            array_map(static fn (ForeignKeyDefinition $key): string => $key->constraintName(), $user->underEachName()),
+        );
     }
 
     /** MySQL refuses a longer name (1059). */
@@ -32,10 +36,10 @@ final class ForeignKeyDefinitionTest extends TestCase
     #[TestWith(['нотатки_клієнта_що_замовляв_торік_щось_велике_й_гарне', 'відповідальна_особа_id'])]
     public function the_name_apart_fits_into_64_characters(string $table, string $column): void
     {
-        $name = self::key($table, $column)->namedApart()->constraintName();
+        [, $first, $second] = array_map(static fn (ForeignKeyDefinition $key): string => $key->constraintName(), self::key($table, $column)->underEachName());
 
-        self::assertSame(64, mb_strlen($name));
-        self::assertStringStartsWith('fk_' . mb_substr($table, 0, 52) . '_', $name);
+        self::assertSame([64, 64], [mb_strlen($first), mb_strlen($second)]);
+        self::assertStringStartsWith('fk_' . mb_substr($table, 0, 52) . '_', $first);
     }
 
     private static function key(string $table, string $column): ForeignKeyDefinition

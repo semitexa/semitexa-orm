@@ -20,6 +20,7 @@ final class ForeignKeyComparisonTest extends TestCase
     private const USER_APART = self::NAME . '_c3a5b0bb';
     /** user_profile.image_id under a name of its own */
     private const PROFILE_APART = self::NAME . '_963e6295';
+    private const PROFILE_APART_AGAIN = self::NAME . '_7c93cdb3';
 
     /** @return iterable<string, array{list<string>, list<array{name: string, table: string, column: string, referencedTable: string, referencedColumn: string, onDelete: string, onUpdate: string}>, list<string>}> */
     public static function keys(): iterable
@@ -47,10 +48,14 @@ final class ForeignKeyComparisonTest extends TestCase
         yield 'the code has neither any more, as on SQLite' => [[], [self::there('user', 'profile_image_id'), self::there('user_profile', 'image_id')], ['- ' . self::NAME . ' user', '- ' . self::NAME . ' user_profile']];
         yield 'the name is that of a key the code has no more' => [['user_profile.image_id'], [self::there('user', 'profile_image_id')], ['- ' . self::NAME . ' user', '+ ' . self::PROFILE_APART . ' user_profile']];
         yield 'the name is that of a table left alone' => [['user_profile.image_id'], [self::there('left_alone', 'image_id', name: self::NAME)], ['+ ' . self::PROFILE_APART . ' user_profile']];
+        yield 'its name apart is another key\'s' => [['user.profile_image_id', 'user.profile_image_id_963e6295', 'user_profile.image_id'], [self::there('user', 'profile_image_id'), self::there('user', 'profile_image_id_963e6295')], ['+ ' . self::PROFILE_APART_AGAIN . ' user_profile']];
+        yield 'its name apart is that of a table left alone' => [['user.profile_image_id', 'user_profile.image_id'], [self::there('user', 'profile_image_id'), self::there('left_alone', 'image_id', name: self::PROFILE_APART)], ['+ ' . self::PROFILE_APART_AGAIN . ' user_profile']];
+        yield 'it has the last of its names' => [['user.profile_image_id', 'user_profile.image_id'], [self::there('user', 'profile_image_id'), self::there('user_profile', 'image_id', name: self::PROFILE_APART_AGAIN)], []];
         yield 'the one named apart is alone' => [['user_profile.image_id'], [self::there('user_profile', 'image_id', name: self::PROFILE_APART)], []];
         yield 'the one named apart does something else' => [['user_profile.image_id'], [self::there('user_profile', 'image_id', onDelete: 'CASCADE', name: self::PROFILE_APART)], ['- ' . self::PROFILE_APART . ' user_profile', '+ ' . self::PROFILE_APART . ' user_profile']];
         yield 'one key under both names' => [['user_profile.image_id'], [self::there('user_profile', 'image_id'), self::there('user_profile', 'image_id', name: self::PROFILE_APART)], ['- ' . self::PROFILE_APART . ' user_profile']];
         yield 'two names that differ in their letters only' => [['User.profile_image_id', 'user_profile.image_id'], [], ['+ fk_User_profile_image_id User', '+ ' . self::PROFILE_APART . ' user_profile']];
+        yield 'two names that differ in their letters only, the other way round' => [['user_profile.image_id', 'User.profile_image_id'], [], ['+ ' . self::NAME . ' user_profile', '+ fk_User_profile_image_id_d5085aad User']];
         yield 'two tables that differ in their letters only' => [['User.image_id', 'user.image_id'], [self::there('User', 'image_id')], ['+ fk_user_image_id_72a77a15 user']];
         yield 'a key named by hand is not ours' => [['user.profile_image_id'], [self::there('user', 'profile_image_id', name: 'image_of_a_user')], ['- image_of_a_user user', '+ ' . self::NAME . ' user']];
     }
