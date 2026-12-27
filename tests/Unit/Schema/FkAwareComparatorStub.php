@@ -10,6 +10,7 @@ use Semitexa\Orm\Domain\Model\DbColumnState;
 use Semitexa\Orm\Domain\Model\DbIndexState;
 use Semitexa\Orm\Domain\Model\IndexDefinition;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
+use Semitexa\Orm\Domain\Model\TableDefinition;
 
 /**
  * Minimal concrete comparator: supplies the one abstract hook and exposes the
@@ -42,6 +43,17 @@ final class FkAwareComparatorStub extends AbstractSchemaComparator
     public function runGenerateIndexName(string $table, array $columns, bool $unique): string
     {
         return $this->generateIndexName($table, $columns, $unique);
+    }
+
+    /**
+     * @param array<string, TableDefinition> $codeSchema
+     * @param list<array{name: string, table: string, column: string, referencedTable: string, referencedColumn: string, onDelete: string, onUpdate: string}> $dbKeys
+     * @param string[] $ignoreTables
+     * @param array<string, true> $newTables
+     */
+    public function runCompareForeignKeys(array $codeSchema, array $dbKeys, SchemaDiff $diff, array $ignoreTables, array $newTables): void
+    {
+        $this->compareForeignKeys($codeSchema, $dbKeys, $diff, $ignoreTables, $newTables);
     }
 
     /** @param array<string, mixed> $row */

@@ -9,6 +9,7 @@ use Semitexa\Orm\Domain\Model\ColumnDefinition;
 use Semitexa\Orm\Domain\Model\DbColumnState;
 use Semitexa\Orm\Domain\Model\DbIndexState;
 use Semitexa\Orm\Domain\Model\DbTableState;
+use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
 use Semitexa\Orm\Domain\Model\IndexDefinition;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
 use Semitexa\Orm\Domain\Model\TableDefinition;
@@ -179,6 +180,74 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
     {
         $prefix = $unique ? 'uniq' : 'idx';
         return $prefix . '_' . $tableName . '_' . implode('_', $columns);
+    }
+
+    /**
+     * In the code but not in the database → ADD, the other way round → DROP, another definition → both.
+     *
+     * A key is known by its table and column. Two can come out with one name ({@see ForeignKeyDefinition::namedApart()}),
+     * and by the name alone the second took the place of the first, which was never made and never mentioned. In MySQL a
+     * database has a name once, whatever its case: the key that is there keeps it, the other gets one apart.
+     *
+     * @param array<string, TableDefinition> $codeSchema
+     * @param iterable<array{name: string, table: string, column: string, referencedTable: string, referencedColumn: string, onDelete: string, onUpdate: string}> $dbKeys
+     * @param string[] $ignoreTables
+     * @param array<string, true> $newTables tables that are made with their keys
+     */
+    protected function compareForeignKeys(array $codeSchema, iterable $dbKeys, SchemaDiff $diff, array $ignoreTables, array $newTables = []): void
+    {
+        // Neither part can hold a null byte; a column is the same one in any case, and so is a key's name.
+        $place = static fn (string $table, string $column): string => $table . "\0" . strtolower($column);
+
+        $names = [];
+        $there = [];
+        foreach ($dbKeys as $db) {
+            $name = strtolower($db['name']);
+            $names[$name] = true;
+            $there[$place($db['table'], $db['column'])][$name] = $db;
+        }
+
+        $codeKeys = [];
+        foreach ($codeSchema as $table) {
+            foreach ($table->getForeignKeys() as $key) {
+                $codeKeys[$place($key->table, $key->column)] = $key;
+            }
+        }
+
+        foreach ($codeKeys as $at => $key) {
+            foreach ([$key, $key->namedApart()] as $named) {
+                $name = strtolower($named->constraintName());
+                $db = $there[$at][$name] ?? null;
+                if ($db === null) {
+                    continue;
+                }
+                unset($there[$at][$name]);
+                if (
+                    $db['referencedTable'] !== $key->referencedTable
+                    || $db['referencedColumn'] !== $key->referencedColumn
+                    || strtoupper($db['onDelete']) !== $key->onDelete->value
+                    || strtoupper($db['onUpdate']) !== $key->onUpdate->value
+                ) {
+                    $diff->addDropForeignKey($db['table'], $db['name']);
+                    $diff->addForeignKey($named);
+                }
+                continue 2;
+            }
+            if (isset($newTables[$key->table])) {
+                continue;
+            }
+            $new = isset($names[strtolower($key->constraintName())]) ? $key->namedApart() : $key;
+            $names[strtolower($new->constraintName())] = true;
+            $diff->addForeignKey($new);
+        }
+
+        foreach ($there as $keys) {
+            foreach ($keys as $db) {
+                if (!in_array($db['table'], $ignoreTables, true)) {
+                    $diff->addDropForeignKey($db['table'], $db['name']);
+                }
+            }
+        }
     }
 
     /**

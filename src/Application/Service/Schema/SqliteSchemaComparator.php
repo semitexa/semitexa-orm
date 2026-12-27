@@ -42,9 +42,6 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
         private readonly array $ignoreTables = [],
     ) {}
 
-    /** @var array<string, true> */
-    private array $newTableNames = [];
-
     /**
      * Compare code schema with actual DB state.
      *
@@ -55,7 +52,7 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
     {
         $dbSchema = $this->readDatabaseSchema();
         $diff = new SchemaDiff();
-        $this->newTableNames = [];
+        $newTables = [];
 
         $this->fkIndexNames = $this->readFkIndexNames();
         $this->referencedColumns = [];
@@ -63,7 +60,7 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
 
         foreach ($codeSchema as $tableName => $tableDefinition) {
             if (!isset($dbSchema[$tableName])) {
-                $this->newTableNames[$tableName] = true;
+                $newTables[$tableName] = true;
                 $diff->addCreateTable($tableDefinition);
                 continue;
             }
@@ -77,7 +74,7 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
             }
         }
 
-        $this->compareForeignKeys($codeSchema, $diff, $dbFks);
+        $this->compareForeignKeys($codeSchema, $dbFks, $diff, $this->ignoreTables, $newTables);
 
         return $diff;
     }
@@ -279,54 +276,10 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
         return $normalized;
     }
 
-
-
-    /**
-     * Compare foreign keys.
-     *
-     * @param array<string, TableDefinition> $codeSchema
-     * @param array<string, array{table: string, column: string, referencedTable: string, referencedColumn: string, onDelete: string, onUpdate: string}> $dbFks
-     */
-    private function compareForeignKeys(array $codeSchema, SchemaDiff $diff, array $dbFks): void
-    {
-        $codeFks = [];
-        foreach ($codeSchema as $table) {
-            foreach ($table->getForeignKeys() as $fk) {
-                $codeFks[$fk->constraintName()] = $fk;
-            }
-        }
-
-        foreach ($codeFks as $name => $fk) {
-            if (!isset($dbFks[$name])) {
-                if (!isset($this->newTableNames[$fk->table])) {
-                    $diff->addForeignKey($fk);
-                }
-                continue;
-            }
-
-            $db = $dbFks[$name];
-            if (
-                $db['referencedTable'] !== $fk->referencedTable
-                || $db['referencedColumn'] !== $fk->referencedColumn
-                || strtoupper($db['onDelete']) !== $fk->onDelete->value
-                || strtoupper($db['onUpdate']) !== $fk->onUpdate->value
-            ) {
-                $diff->addDropForeignKey($fk->table, $name);
-                $diff->addForeignKey($fk);
-            }
-        }
-
-        foreach ($dbFks as $name => $db) {
-            if (!isset($codeFks[$name]) && !in_array($db['table'], $this->ignoreTables, true)) {
-                $diff->addDropForeignKey($db['table'], $name);
-            }
-        }
-    }
-
     /**
      * Read existing FK constraints using PRAGMA foreign_key_list.
      *
-     * @return array<string, array{table: string, column: string, referencedTable: string, referencedColumn: string, onDelete: string, onUpdate: string}>
+     * @return array<string, array{name: string, table: string, column: string, referencedTable: string, referencedColumn: string, onDelete: string, onUpdate: string}>
      */
     private function readDbForeignKeys(): array
     {
@@ -356,9 +309,9 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
                 // parent key (CodeRabbit, orm#153).
                 $this->noteReferenced($referencedTable, $this->stringValue($fk['to'] ?? 'id', 'id'));
 
-                // SQLite FK names are numeric IDs from PRAGMA
-                $constraintName = "fk_{$tableName}_{$from}";
-                $fks[$constraintName] = [
+                // One per child column, where its table has it: the name, made here since PRAGMA gives none, can be another's too.
+                $fks[$tableName . "\0" . $from] = [
+                    'name'             => "fk_{$tableName}_{$from}",
                     'table'            => $tableName,
                     'column'           => $from,
                     'referencedTable'  => $referencedTable,

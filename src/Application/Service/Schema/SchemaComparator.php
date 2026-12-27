@@ -70,7 +70,7 @@ class SchemaComparator extends AbstractSchemaComparator
         }
 
         // Compare foreign keys
-        $this->compareForeignKeys($codeSchema, $diff, $dbFks);
+        $this->compareForeignKeys($codeSchema, $dbFks, $diff, $this->ignoreTables);
 
         return $diff;
     }
@@ -268,60 +268,10 @@ class SchemaComparator extends AbstractSchemaComparator
         return preg_replace(['/^int\(\d+\)$/', '/^bigint\(\d+\)$/', '/^smallint\(\d+\)$/'], ['int', 'bigint', 'smallint'], $type) ?? $type;
     }
 
-
-
-    /**
-     * Compare FK constraints: code schema vs DB.
-     * - FK in code but not in DB → ADD CONSTRAINT
-     * - FK in DB but not in code → DROP CONSTRAINT
-     * - FK exists in both but definition differs → DROP + ADD
-     *
-     * @param array<string, TableDefinition> $codeSchema
-     * @param array<string, array{table: string, column: string, referencedTable: string, referencedColumn: string, onDelete: string, onUpdate: string}> $dbFks
-     */
-    private function compareForeignKeys(array $codeSchema, SchemaDiff $diff, array $dbFks): void
-    {
-
-        // Collect all code FKs keyed by constraint name
-        $codeFks = [];
-        foreach ($codeSchema as $table) {
-            foreach ($table->getForeignKeys() as $fk) {
-                $codeFks[$fk->constraintName()] = $fk;
-            }
-        }
-
-        // FK in code but missing or different in DB → ADD
-        foreach ($codeFks as $name => $fk) {
-            if (!isset($dbFks[$name])) {
-                $diff->addForeignKey($fk);
-                continue;
-            }
-
-            // Check if definition changed
-            $db = $dbFks[$name];
-            if (
-                $db['referencedTable'] !== $fk->referencedTable
-                || $db['referencedColumn'] !== $fk->referencedColumn
-                || strtoupper($db['onDelete']) !== $fk->onDelete->value
-                || strtoupper($db['onUpdate']) !== $fk->onUpdate->value
-            ) {
-                $diff->addDropForeignKey($fk->table, $name);
-                $diff->addForeignKey($fk);
-            }
-        }
-
-        // FK in DB but not in code → DROP (only for managed tables, skip ignored)
-        foreach ($dbFks as $name => $db) {
-            if (!isset($codeFks[$name]) && !in_array($db['table'], $this->ignoreTables, true)) {
-                $diff->addDropForeignKey($db['table'], $name);
-            }
-        }
-    }
-
     /**
      * Read existing FK constraints from INFORMATION_SCHEMA.
      *
-     * @return array<string, array{table: string, column: string, referencedTable: string, referencedColumn: string, onDelete: string, onUpdate: string}>
+     * @return array<string, array{name: string, table: string, column: string, referencedTable: string, referencedColumn: string, onDelete: string, onUpdate: string}>
      */
     private function readDbForeignKeys(): array
     {
@@ -349,6 +299,7 @@ class SchemaComparator extends AbstractSchemaComparator
             // composite key's other columns are parent keys too.
             $this->noteReferenced(self::text($row, 'REFERENCED_TABLE_NAME'), self::text($row, 'REFERENCED_COLUMN_NAME'));
             $fks[self::text($row, 'CONSTRAINT_NAME')] = [
+                'name'             => self::text($row, 'CONSTRAINT_NAME'),
                 'table'            => self::text($row, 'TABLE_NAME'),
                 'column'           => self::text($row, 'COLUMN_NAME'),
                 'referencedTable'  => self::text($row, 'REFERENCED_TABLE_NAME'),
