@@ -6,12 +6,14 @@ namespace Semitexa\Orm\Tests\Unit\Schema;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Domain\Model\ColumnDefinition;
 use Semitexa\Orm\Domain\Enum\ForeignKeyAction;
 use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
 use Semitexa\Orm\Application\Service\Schema\SqliteSchemaComparator;
 use Semitexa\Orm\Domain\Model\TableDefinition;
+use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Tests\Fixture\Hydration\FakeDatabaseAdapter;
 
 final class SqliteSchemaComparatorTest extends TestCase
@@ -160,5 +162,17 @@ final class SqliteSchemaComparatorTest extends TestCase
         ]);
 
         $this->assertSame([], $diff->getAlterColumns());
+    }
+
+    /** Nothing can drop it on SQLite but a new table: a sync that wanted to would be refused every time. */
+    #[Test]
+    public function the_key_of_a_table_that_is_left_alone_is_left_too(): void
+    {
+        $adapter = new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true))->getAdapter();
+        $adapter->execute('CREATE TABLE image (id INTEGER PRIMARY KEY)');
+        $adapter->execute('CREATE TABLE left_alone (id INTEGER PRIMARY KEY, image_id INTEGER REFERENCES image (id))');
+        $drops = static fn (string ...$ignored): array => array_column((new SqliteSchemaComparator($adapter, $ignored))->compare([])->getDropForeignKeys(), 'table');
+
+        self::assertSame([['left_alone'], []], [$drops(), $drops('left_alone')]);
     }
 }
