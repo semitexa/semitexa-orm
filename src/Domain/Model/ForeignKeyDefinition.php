@@ -31,22 +31,32 @@ final readonly class ForeignKeyDefinition
     }
 
     /**
-     * The same key under each name it can have, in the order they are tried. The usual one can be another's too:
-     * user.profile_image_id and user_profile.image_id are both fk_user_profile_image_id. The next hardly ever is.
-     *
-     * @return non-empty-list<self>
+     * The same key under a name of its own. The usual one can be another's too: user.profile_image_id and
+     * user_profile.image_id are both fk_user_profile_image_id. When this one is taken as well, $mark gives the next.
      */
-    public function underEachName(): array
-    {
-        return [$this, $this->namedApart(), $this->namedApart(2)];
-    }
-
     public function namedApart(int $mark = 1): self
     {
-        // MySQL has room for 64 characters, and one column whatever the case of its name. Neither part can hold a null byte.
-        $of = $this->table . "\0" . strtolower($this->column) . ($mark > 1 ? "\0{$mark}" : '');
-        $name = mb_substr("fk_{$this->table}_{$this->column}", 0, 55) . '_' . substr(hash('sha256', $of), 0, 8);
+        // Neither part can hold a null byte.
+        $of = $this->table . "\0" . $this->column . ($mark > 1 ? "\0{$mark}" : '');
 
+        return $this->named($this->beforeTheMark() . substr(hash('sha256', $of), 0, 8));
+    }
+
+    public function named(string $name): self
+    {
         return new self($this->table, $this->column, $this->referencedTable, $this->referencedColumn, $this->onDelete, $this->onUpdate, $name);
+    }
+
+    /** Whether a key of this table and column has a name given here: the usual one, or one apart with whatever mark. */
+    public function canBeNamed(string $name): bool
+    {
+        return strcasecmp($name, "fk_{$this->table}_{$this->column}") === 0
+            || preg_match('/^' . preg_quote($this->beforeTheMark(), '/') . '[0-9a-f]{8}$/iD', $name) === 1;
+    }
+
+    /** MySQL has room for 64 characters. */
+    private function beforeTheMark(): string
+    {
+        return mb_substr("fk_{$this->table}_{$this->column}", 0, 55) . '_';
     }
 }

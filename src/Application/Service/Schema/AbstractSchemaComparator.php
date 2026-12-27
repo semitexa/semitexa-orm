@@ -215,10 +215,8 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
         }
 
         foreach ($codeKeys as $at => $key) {
-            foreach ($key->underEachName() as $named) {
-                $name = strtolower($named->constraintName());
-                $db = $there[$at][$name] ?? null;
-                if ($db === null) {
+            foreach ($there[$at] ?? [] as $name => $db) {
+                if (!$key->canBeNamed($db['name'])) {
                     continue;
                 }
                 unset($there[$at][$name]);
@@ -229,17 +227,16 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                     || strtoupper($db['onUpdate']) !== $key->onUpdate->value
                 ) {
                     $diff->addDropForeignKey($db['table'], $db['name']);
-                    $diff->addForeignKey($named);
+                    $diff->addForeignKey($key->named($db['name']));
                 }
                 continue 2;
             }
             if (isset($newTables[$key->table])) {
                 continue;
             }
-            foreach ($key->underEachName() as $new) {
-                if (!isset($names[strtolower($new->constraintName())])) {
-                    break;
-                }
+            $new = $key;
+            for ($mark = 1; isset($names[strtolower($new->constraintName())]); $mark++) {
+                $new = $key->namedApart($mark);
             }
             $names[strtolower($new->constraintName())] = true;
             $diff->addForeignKey($new);

@@ -78,6 +78,7 @@ final class ForeignKeysOfOneNameTest extends TestCase
     use RequiresDatabase;
 
     private const TABLES = ['twin_user', 'twin_user_profile', 'twin_image'];
+    private const ASIDE = ['twin_aside_a', 'twin_aside_b', 'twin_aside_c'];
     private const NAME = 'fk_twin_user_profile_image_id';
     private const BASE = [TwinImage::class, TwinUser::class, TwinUserProfile::class];
     private const BOTH = [TwinImage::class, TwinUserWithAnImage::class, TwinUserProfileWithAnImage::class];
@@ -87,7 +88,7 @@ final class ForeignKeysOfOneNameTest extends TestCase
     protected function tearDown(): void
     {
         if (isset($this->orm)) {
-            foreach (self::TABLES as $table) {
+            foreach ([...self::ASIDE, ...self::TABLES] as $table) {
                 $this->orm->getAdapter()->execute("DROP TABLE IF EXISTS {$table}");
             }
             $this->orm->shutdown();
@@ -145,6 +146,25 @@ final class ForeignKeysOfOneNameTest extends TestCase
     }
 
     #[Test]
+    public function a_table_put_aside_takes_the_name_of_its_key_along(): void
+    {
+        $this->database('mysql');
+        $code = [TwinImage::class, TwinUser::class, TwinUserProfileWithAnImage::class];
+        $names = [];
+        foreach ([...self::ASIDE, null] as $aside) {
+            $this->sync($code, allowDestructive: true);
+            $names[] = $this->keys()['twin_user_profile.image_id'] ?? 'none';
+            self::assertSame([], $this->sync($code, allowDestructive: true), 'nothing is left to do');
+            if ($aside !== null) {
+                $this->orm->getAdapter()->execute("RENAME TABLE twin_user_profile TO {$aside}");
+            }
+        }
+
+        self::assertSame([self::NAME, 4, false], [$names[0], count(array_unique($names)), in_array('none', $names, true)]);
+        self::assertSame(array_slice($names, 0, 3), $this->names("SELECT CONSTRAINT_NAME AS name FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('" . implode("', '", self::ASIDE) . "') AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY TABLE_NAME"), 'it is left alone, and so is its key');
+    }
+
+    #[Test]
     public function another_definition_of_the_one_named_apart_replaces_only_it(): void
     {
         $this->database('mysql');
@@ -179,7 +199,7 @@ final class ForeignKeysOfOneNameTest extends TestCase
         $this->orm = $driver === 'sqlite'
             ? new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true))
             : self::mysqlOrm('the names of foreign keys are unique in its databases');
-        foreach (self::TABLES as $table) {
+        foreach ([...self::ASIDE, ...self::TABLES] as $table) {
             $this->orm->getAdapter()->execute("DROP TABLE IF EXISTS {$table}");
         }
     }
