@@ -166,7 +166,11 @@ class OrmSyncCommand extends BaseCommand
         if ($outputFile !== null) {
             $statements = $plan->toSqlStatements($allowDestructive);
             $content = $statements === [] ? '' : implode(";\n", $statements) . ";\n";
-            file_put_contents($outputFile, $content);
+            if (@file_put_contents($outputFile, $content) === false) {
+                $io->error("The SQL plan could not be saved to '{$outputFile}'; the database was not changed.");
+
+                return Command::FAILURE;
+            }
             $io->text("SQL plan saved to: {$outputFile}");
         }
 

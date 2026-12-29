@@ -437,6 +437,9 @@ class SyncEngine
                 // A failed ROLLBACK or state check (dead connection) must not mask the
                 // original failure — that is the exception worth seeing.
             }
+            if (!$isSqlite) {
+                $this->auditLogger?->log($executed); // MySQL has committed each of them
+            }
             throw $e;
         }
 
