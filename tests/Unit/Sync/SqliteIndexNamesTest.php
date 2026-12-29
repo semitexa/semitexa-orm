@@ -76,6 +76,36 @@ final readonly class ChatCallModel
     ) {}
 }
 
+#[FromTable(name: 'chat_topics')]
+#[Index(columns: ['calls_status'])]
+#[Index(columns: ['status'])]
+final readonly class ChatTopicModel
+{
+    public function __construct(
+        #[PrimaryKey]
+        #[Column(type: MySqlType::Int)]
+        public int $id,
+        #[Column(type: MySqlType::Int)]
+        public int $calls_status,
+        #[Column(type: MySqlType::Int)]
+        public int $status,
+    ) {}
+}
+
+/** Its index, that nobody named, comes out as one of chat_topics. */
+#[FromTable(name: 'chat_topics_calls')]
+#[Index(columns: ['status'])]
+final readonly class ChatTopicCallModel
+{
+    public function __construct(
+        #[PrimaryKey]
+        #[Column(type: MySqlType::Int)]
+        public int $id,
+        #[Column(type: MySqlType::Int)]
+        public int $status,
+    ) {}
+}
+
 /** Put together of its words alone, the name of each index here is that of another one. */
 #[FromTable(name: 'chats')]
 #[Index(columns: ['lead_user_id', 'group_id'], unique: true)]
@@ -158,6 +188,21 @@ final class SqliteIndexNamesTest extends TestCase
         self::assertSame([], $this->plan($models));
     }
 
+    /** Review of orm#172: an index that lets some pairs in twice was kept for the one the pivot has to have. */
+    #[Test]
+    public function an_index_of_a_part_of_the_rows_is_not_taken_for_the_one_of_the_pivot(): void
+    {
+        $this->sync();
+        $this->nameAsBefore('chat_members', 'group_id', 'user_id');
+        $this->database->execute('DROP INDEX uniq_group_id_user_id');
+        $this->database->execute('CREATE UNIQUE INDEX a_part ON chat_members (group_id, user_id) WHERE group_id > 1');
+
+        $this->sync();
+
+        self::assertSame(['chat_banned', 'chat_members'], $this->tablesWithAPairOnce());
+        self::assertSame([], $this->plan());
+    }
+
     #[Test]
     public function one_name_given_to_the_indexes_of_two_tables_is_said_before_the_sync(): void
     {
@@ -167,6 +212,7 @@ final class SqliteIndexNamesTest extends TestCase
             $this->errors('sqlite', [ChatRoomModel::class, ChatCallModel::class]),
         );
         self::assertSame([], $this->errors('mysql', [ChatRoomModel::class, ChatCallModel::class]), 'there a name belongs to its table');
+        self::assertStringContainsString("declare an index named 'idx_chat_topics_calls_status'.", implode('|', $this->errors('sqlite', [ChatTopicModel::class, ChatTopicCallModel::class])));
         self::assertSame([], $this->errors('sqlite', [ChatRoomModel::class, ChatGroupModel::class, ChatUserModel::class]));
     }
 

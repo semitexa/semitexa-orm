@@ -162,6 +162,7 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
                         name: $indexName,
                         columns: $colNames,
                         unique: $this->intValue($idx['unique'] ?? null) === 1,
+                        partial: $this->intValue($idx['partial'] ?? null) === 1,
                     ));
                 }
             }

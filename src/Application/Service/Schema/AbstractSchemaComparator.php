@@ -119,8 +119,9 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
         // Build structural lookup: "columns|unique" → db index name, for matching by structure
         $dbByStructure = [];
         foreach ($dbIndexMap as $name => $dbIdx) {
-            $structKey = implode(',', $dbIdx->columns) . '|' . ($dbIdx->unique ? '1' : '0');
-            $dbByStructure[$structKey] = $name;
+            if (!$dbIdx->partial) {
+                $dbByStructure[implode(',', $dbIdx->columns) . '|' . ($dbIdx->unique ? '1' : '0')] = $name;
+            }
         }
 
         $matchedDbNames = [];

@@ -8,7 +8,7 @@ readonly class IndexDefinition
 {
     /**
      * @param array<string> $columns
-     * @param bool $namedByUs nobody wrote $name: an index of the same columns that has another name already keeps it
+     * @param bool $namedByUs nobody wrote $name, and it is not the one it was: an index of the same columns that has another name already keeps it
      */
     public function __construct(
         public array $columns,
