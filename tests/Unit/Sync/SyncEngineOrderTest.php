@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Adapter\SqliteAdapter;
 use Semitexa\Orm\Application\Service\Sync\SyncEngine;
 use Semitexa\Orm\Domain\Enum\DdlOperationType;
 use Semitexa\Orm\Domain\Enum\ForeignKeyAction;
@@ -189,6 +190,20 @@ final class SyncEngineOrderTest extends TestCase
 
         self::assertStringStartsWith("Add FK constraint 'fk_invoices_customer_id'", $new->description, 'after the columns');
         self::assertSame($waits, $new->isDestructive, $why);
+    }
+
+    /** Left out of the plan as one that waits, the key would be skipped without a word and the rest be done (review, orm#171). */
+    #[Test]
+    public function sqlite_refuses_the_plan_for_a_new_key_though_the_type_of_its_column_waits(): void
+    {
+        $diff = self::altered(['invoices', 'customer_id', MySqlType::Bigint, 'type: text → integer']);
+        $diff->addCreateTable(new TableDefinition('labels'));
+        $diff->addForeignKey(new ForeignKeyDefinition('invoices', 'customer_id', 'customers', 'id', ForeignKeyAction::Cascade, ForeignKeyAction::Restrict));
+        $engine = new SyncEngine(new SqliteAdapter('sqlite::memory:'));
+
+        $refused = $engine->buildPlan($diff)->getRefusedOperations();
+
+        self::assertSame(["Add FK constraint 'fk_invoices_customer_id' on 'invoices'.customer_id → 'customers'.id"], array_column($refused, 'description'));
     }
 
     /** What is said of the statement names both changes: it is what a person sees where the statement is refused. */

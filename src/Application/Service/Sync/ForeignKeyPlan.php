@@ -21,7 +21,7 @@ use Semitexa\Orm\Domain\Model\SchemaDiff;
  * Where a column that a key points at gets another type, or begins or ends to number its rows, that is another table and so
  * another statement: the old key has to be gone before it and the new one can come only after it. Whatever fails between the
  * two leaves the table without either, so both wait for --allow-destructive. What the old key does not let change waits with
- * them, and so does any new key on what waits, or the sync would end there, with all that is planned after it not done.
+ * them, and so does any new key on a type that waits, or the sync would end there, with all that is planned after it not done.
  *
  * SQLite changes no key of a table that is there: one that goes is named, and one that comes makes the plan a refused one.
  */
@@ -99,7 +99,8 @@ final readonly class ForeignKeyPlan
         }
         foreach ($this->diff->getAddForeignKeys() as $key) {
             if (!in_array($key, $made, true)) {
-                $this->add($plan, $key, $this->isOnWhatWaits($key, $isDestructive));
+                // One that waits is left out of the plan, and SQLite is to refuse the plan for it.
+                $this->add($plan, $key, !$this->isSqlite && $this->isOnWhatWaits($key, $isDestructive));
             }
         }
     }
