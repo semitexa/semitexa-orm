@@ -96,6 +96,23 @@ final readonly class FactoryTestFlagResourceModel
     ) {}
 }
 
+/** Its columns are nullable for the rows of an older version; two of its properties take no null. */
+#[FromTable(name: 'factory_test_older_rows')]
+final readonly class FactoryTestOlderRowResourceModel
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'manual')]
+        #[Column(type: MySqlType::Int)]
+        public int $id,
+        #[Column(name: 'created_at', type: MySqlType::Datetime, nullable: true)]
+        public \DateTimeImmutable $createdAt,
+        #[Column(name: 'label', type: MySqlType::Varchar, length: 32, nullable: true)]
+        public string $label,
+        #[Column(name: 'closed_at', type: MySqlType::Datetime, nullable: true)]
+        public ?\DateTimeImmutable $closedAt,
+    ) {}
+}
+
 final class ResourceModelFactoryTest extends TestCase
 {
     #[Test]
@@ -152,6 +169,18 @@ final class ResourceModelFactoryTest extends TestCase
 
         self::assertNull($row->deletedAt, 'filled, a soft-delete column hid every row');
         self::assertSame([], ResourceModelFactory::for(FactoryTestItemResourceModel::class)->count(0)->make());
+    }
+
+    /** tk-model-factory-gives-null-to-a-property-that-takes-none: make() died with a TypeError. */
+    #[Test]
+    public function a_nullable_column_is_filled_when_its_property_takes_no_null(): void
+    {
+        $row = ResourceModelFactory::for(FactoryTestOlderRowResourceModel::class)->makeOne();
+
+        self::assertInstanceOf(FactoryTestOlderRowResourceModel::class, $row);
+        self::assertSame('UTC', $row->createdAt->getTimezone()->getName());
+        self::assertNotSame('', $row->label);
+        self::assertNull($row->closedAt);
     }
 
     #[Test]

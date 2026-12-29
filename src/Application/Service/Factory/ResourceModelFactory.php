@@ -18,8 +18,8 @@ use Semitexa\Orm\OrmManager;
  *     $posts = ResourceModelFactory::for(PostResourceModel::class)->count(3)->sequence(fn (int $i) => ['position' => $i])->make();
  *
  * Each column's value comes from, in order: state(), sequence(), the column's
- * declared default, null for a nullable column (unless filled()), else the
- * ValueGenerator. A uuid key is left empty for the write to fill, an auto key
+ * declared default, null for a nullable column (unless filled(), or the
+ * property itself takes no null), else the ValueGenerator. A uuid key is left empty for the write to fill, an auto key
  * to the database; a manual key is generated. A soft-delete column stays null
  * and a version column starts at 0 unless a state says otherwise.
  *
@@ -209,7 +209,7 @@ final class ResourceModelFactory
         if ($column->isPrimaryKey) {
             return match ($column->primaryKeyStrategy) {
                 'uuid' => '',
-                'auto' => $column->nullable ? null : 0,
+                'auto' => $this->takesNull($column) ? null : 0,
                 // A random int collides: twenty rows on a TinyInt key share
                 // one more often than not. The row number never repeats.
                 default => ltrim($column->phpType, '?') === 'int' ? $this->rowKey($column, $row) : $generator->for($column, $row),
@@ -218,11 +218,17 @@ final class ResourceModelFactory
         if ($column->default !== null) {
             return $column->default;
         }
-        if ($column->nullable && !$this->filled) {
+        if (!$this->filled && $this->takesNull($column)) {
             return null;
         }
 
         return $generator->for($column, $row);
+    }
+
+    /** A column may be nullable for the rows an older version left, and its property not: the code always sets it. */
+    private function takesNull(ColumnMetadata $column): bool
+    {
+        return $column->nullable && ((new \ReflectionProperty($this->resourceModelClass, $column->propertyName))->getType()?->allowsNull() ?? true);
     }
 
     /**
