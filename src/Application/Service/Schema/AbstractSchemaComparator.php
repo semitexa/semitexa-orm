@@ -134,7 +134,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 // Exact name match — compare structure
                 $dbIdx = $dbIndexMap[$codeName];
                 $matchedDbNames[$codeName] = true;
-                if ($idx->columns !== $dbIdx->columns || $idx->unique !== $dbIdx->unique) {
+                if ($idx->columns !== $dbIdx->columns || $idx->unique !== $dbIdx->unique || $dbIdx->partial) {
                     $diff->addDropIndex($tableName, $codeName);
                     $diff->addAddIndex($tableName, $idx, $codeName);
                     // Not when a foreign key of this table rests on the index: MySQL wants

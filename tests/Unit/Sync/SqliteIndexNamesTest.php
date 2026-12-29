@@ -188,16 +188,18 @@ final class SqliteIndexNamesTest extends TestCase
         self::assertSame([], $this->plan($models));
     }
 
-    /** Review of orm#172: an index that lets some pairs in twice was kept for the one the pivot has to have. */
+    /** Review of orm#172: an index that lets some pairs in twice was kept for the one the pivot has to have, whatever its name. */
     #[Test]
-    #[TestWith(['(group_id, user_id) WHERE group_id > 1'])]
-    #[TestWith(['(group_id, user_id, nullif(user_id, user_id))'])]
-    public function an_index_that_lets_a_pair_in_twice_is_not_taken_for_the_one_of_the_pivot(string $of): void
+    #[TestWith(['(group_id, user_id) WHERE group_id > 1', 'a_part'])]
+    #[TestWith(['(group_id, user_id, nullif(user_id, user_id))', 'a_part'])]
+    #[TestWith(['(group_id, user_id) WHERE group_id > 1', null])]
+    #[TestWith(['(group_id, user_id, nullif(user_id, user_id))', null])]
+    public function an_index_that_lets_a_pair_in_twice_is_not_taken_for_the_one_of_the_pivot(string $of, ?string $named): void
     {
         $this->sync();
-        $this->nameAsBefore('chat_members', 'group_id', 'user_id');
-        $this->database->execute('DROP INDEX uniq_group_id_user_id');
-        $this->database->execute("CREATE UNIQUE INDEX a_part ON chat_members {$of}");
+        $own = $this->indexOf('chat_members');
+        $this->database->execute("DROP INDEX {$own}");
+        $this->database->execute('CREATE UNIQUE INDEX ' . ($named ?? $own) . " ON chat_members {$of}");
 
         $this->sync();
 
@@ -231,10 +233,16 @@ final class SqliteIndexNamesTest extends TestCase
     /** Its index as a version before the table was part of the name made it. */
     private function nameAsBefore(string $pivot, string $foreignKey, string $relatedKey): void
     {
-        $now = $this->database->execute("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '{$pivot}' AND sql IS NOT NULL")->fetchColumn();
-        self::assertIsString($now);
-        $this->database->execute("DROP INDEX {$now}");
+        $this->database->execute('DROP INDEX ' . $this->indexOf($pivot));
         $this->database->execute("CREATE UNIQUE INDEX uniq_{$foreignKey}_{$relatedKey} ON {$pivot} ({$foreignKey}, {$relatedKey})");
+    }
+
+    private function indexOf(string $pivot): string
+    {
+        $name = $this->database->execute("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '{$pivot}' AND sql IS NOT NULL")->fetchColumn();
+        self::assertIsString($name);
+
+        return $name;
     }
 
     /** @param list<class-string> $models */
