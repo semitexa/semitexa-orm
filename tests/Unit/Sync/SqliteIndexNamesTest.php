@@ -212,11 +212,13 @@ final class SqliteIndexNamesTest extends TestCase
     #[Test]
     #[TestWith(['CREATE UNIQUE INDEX', '(group_id, user_id) WHERE group_id > 1'])]
     #[TestWith(['CREATE INDEX', '(group_id)'])]
-    public function a_sync_that_may_drop_nothing_makes_the_rest_and_leaves_such_an_index(string $make, string $of): void
+    #[TestWith(['CREATE INDEX', '(group_id)', true])]
+    public function a_sync_that_may_drop_nothing_makes_the_rest_and_leaves_such_an_index(string $make, string $of, bool $inCapitals = false): void
     {
         $this->sync();
         $own = $this->indexOf('chat_members');
         $this->database->execute("DROP INDEX {$own}");
+        $own = $inCapitals ? strtoupper($own) : $own;
         $this->database->execute("{$make} {$own} ON chat_members {$of}");
         $this->database->execute('DROP TABLE chat_banned');
         $engine = new SyncEngine($this->database);
@@ -227,6 +229,18 @@ final class SqliteIndexNamesTest extends TestCase
 
         $engine->execute($this->executionPlan(), allowDestructive: true);
         self::assertSame(['chat_banned', 'chat_members'], $this->tablesWithAPairOnce());
+        self::assertSame([], $this->plan());
+    }
+
+    /** The database knows both by their names in any letters, so there is nothing to make, and to try stopped the sync. */
+    #[Test]
+    public function an_index_written_in_other_letters_is_the_one_that_is_there(): void
+    {
+        $this->sync();
+        $own = $this->indexOf('chat_members');
+        $this->database->execute("DROP INDEX {$own}");
+        $this->database->execute('CREATE UNIQUE INDEX ' . strtoupper($own) . ' ON chat_members (GROUP_ID, user_id)');
+
         self::assertSame([], $this->plan());
     }
 

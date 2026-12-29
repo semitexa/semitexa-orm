@@ -14,6 +14,8 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   changed, and the message names both.
 - On SQLite `orm:sync` without `--allow-destructive` stopped with "index … already exists" when an index had to be made anew under its
   own name. It leaves that index as it is and does the rest now, as on MySQL. An index with a `WHERE` or an expression is made anew too.
+- `orm:sync` takes an index whose name or columns are written in other letters (`UNIQ_x`, `uniq_x`) for the one that is there. It
+  dropped and made it anew before, and without `--allow-destructive` stopped at "already exists".
 
 ## 2026.12.29.1016 — 2026-12-29
 
