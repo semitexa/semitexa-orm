@@ -1,0 +1,65 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Orm\Application\Service\Schema;
+
+use Semitexa\Orm\Domain\Model\ColumnDefinition;
+
+/**
+ * Whose word a column is taken by when several models share its table.
+ *
+ * The first one's, and the rest were passed over without a word: where two said different things,
+ * the order the files were found in decided, and one machine planned a change of a table that
+ * another, on the same versions, called up to date (tk-orm-two-models-of-one-table-disagree).
+ *
+ * @internal
+ */
+final class SharedColumnLedger
+{
+    /** @var array<string, array<string, array{says: array<string, string>, by: string}>> table => column => its first definition */
+    private array $taken = [];
+
+    /**
+     * Records the first definition of a column; adds a warning to $warnings when a later one says otherwise of what
+     * a database has of the column.
+     *
+     * @param array<string> $warnings
+     */
+    public function check(string $table, ColumnDefinition $column, string $by, array &$warnings): void
+    {
+        $says = self::said($column);
+        $first = $this->taken[$table][$column->name] ??= ['says' => $says, 'by' => $by];
+        $differs = array_diff_assoc($says, $first['says']);
+        if ($differs !== []) {
+            $warnings[] = sprintf(
+                "Column '%s' of table '%s' is declared in two ways: %s in %s, %s in %s. The schema has it as %s does, the first by name; declare it the same in both.",
+                $column->name,
+                $table,
+                implode(', ', array_intersect_key($first['says'], $differs)),
+                $first['by'],
+                implode(', ', $differs),
+                $by,
+                $first['by'],
+            );
+        }
+    }
+
+    /** @return array<string, string> each part of the definition in the words of SQL */
+    private static function said(ColumnDefinition $column): array
+    {
+        $default = $column->default;
+
+        return [
+            'type' => $column->type->canonicalName($column->length, $column->precision, $column->scale),
+            'null' => $column->nullable ? 'NULL' : 'NOT NULL',
+            'default' => match (true) {
+                $default === null => 'no default',
+                is_bool($default) => "default '" . (int) $default . "'",
+                is_scalar($default), $default instanceof \Stringable => "default '{$default}'",
+                default => 'a default of ' . get_debug_type($default),
+            },
+            'key' => $column->isPrimaryKey ? "primary key ({$column->pkStrategy})" : 'no primary key',
+        ];
+    }
+}

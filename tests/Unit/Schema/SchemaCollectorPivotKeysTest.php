@@ -49,8 +49,11 @@ final class SchemaCollectorPivotKeysTest extends TestCase
         $collector->collect();
 
         self::assertSame(
-            ["Pivot table 'pivot_post_tags': " . InvalidPivotLabelModel::class . "::\$posts names its keys 'label_id', 'post_id', "
-                . "but " . PivotPostModel::class . "::\$tags declared it with 'post_id', 'tag_id'. Both sides of one pivot name the same two columns."],
+            array_map(static fn (string $named): string => "Pivot table 'pivot_post_tags': {$named}, but " . InvalidPivotLabelModel::class
+                . "::\$posts declared it with 'label_id', 'post_id'. Both sides of one pivot name the same two columns.", [
+                    PivotPostModel::class . "::\$tags names its keys 'post_id', 'tag_id'",
+                    PivotTagModel::class . "::\$posts names its keys 'tag_id', 'post_id'",
+                ]),
             $collector->getErrors(),
         );
     }
@@ -63,8 +66,11 @@ final class SchemaCollectorPivotKeysTest extends TestCase
         $collector->collect();
 
         self::assertSame(
-            ["Pivot table 'pivot_post_tags': " . InvalidPivotPostSliceModel::class . "::\$tags names its keys 'post_id', 'label_id', "
-                . "but " . PivotPostModel::class . "::\$tags declared it with 'post_id', 'tag_id'. Both sides of one pivot name the same two columns."],
+            array_map(static fn (string $named): string => "Pivot table 'pivot_post_tags': {$named}, but " . InvalidPivotPostSliceModel::class
+                . "::\$tags declared it with 'label_id', 'post_id'. Both sides of one pivot name the same two columns.", [
+                    PivotPostModel::class . "::\$tags names its keys 'post_id', 'tag_id'",
+                    PivotTagModel::class . "::\$posts names its keys 'tag_id', 'post_id'",
+                ]),
             $collector->getErrors(),
         );
     }
