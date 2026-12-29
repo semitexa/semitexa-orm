@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Application\Service\Schema;
 
+use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Domain\Model\ColumnDefinition;
 
 /**
@@ -25,7 +27,7 @@ final class SharedColumnLedger
 
     /**
      * Records the first definition of a column; adds a warning to $warnings when a later one says otherwise of what
-     * a database has of the column.
+     * a database has of the column, or of whether it is still used.
      *
      * @param array<string> $warnings
      */
@@ -57,20 +59,24 @@ final class SharedColumnLedger
     /** @return array<string, string> each part of the definition in the words of SQL */
     private static function said(ColumnDefinition $column): array
     {
-        $default = $column->default;
+        $default = is_bool($column->default) ? (int) $column->default : $column->default;
+        $type = $column->type->canonicalName();
+        // Its text is another value in a BLOB of SQLite, and in a column of texts where PHP writes it with an exponent: 1.2e-7 and '1.2E-7'.
+        $isNumber = (is_int($default) || is_float($default))
+            && ($type === 'blob' || (str_contains((string) $default, 'E') && preg_match('/int|real|float|double|decimal/', $type) !== 1));
+        // Which other strategy gives the key is nothing to the database, nor is 'auto' on a type it does not number.
+        $isCounted = $column->pkStrategy === 'auto' && in_array($column->type, [MySqlType::Int, MySqlType::Bigint, SqliteType::Int, SqliteType::Bigint], true);
 
         return [
             'type' => $column->type->canonicalName($column->length, $column->precision, $column->scale),
             'null' => $column->nullable ? 'NULL' : 'NOT NULL',
             'default' => match (true) {
                 $default === null => 'no default',
-                is_bool($default) => 'default ' . (int) $default,
-                // SQLite keeps a number and a text apart in a BLOB column.
-                is_int($default), is_float($default) => "default {$default}",
-                is_string($default), $default instanceof \Stringable => "default '{$default}'",
+                is_scalar($default), $default instanceof \Stringable => $isNumber ? "default {$default}" : "default '{$default}'",
                 default => 'a default of ' . get_debug_type($default),
             },
-            'key' => $column->isPrimaryKey ? "primary key ({$column->pkStrategy})" : 'no primary key',
+            'key' => $column->isPrimaryKey ? 'primary key (' . ($isCounted ? 'numbered by the database' : 'given by the application') . ')' : 'no primary key',
+            'use' => $column->isDeprecated ? 'deprecated' : 'not deprecated',
         ];
     }
 }
