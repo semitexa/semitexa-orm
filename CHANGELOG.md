@@ -20,7 +20,8 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   `orm:sync` of a deploy with "1826 Duplicate foreign key constraint name": dropping the old key was held back until
   `--allow-destructive`, and the new one was added under the name still taken. One statement replaces the key now, together with
   what changes of its own column, and needs no flag unless that change does. Rows that the new key refuses leave the old one in place, and the message
-  names the key. The new one has another name than the old: `fk_<table>_<column>`, or that with a mark at its end. Where the
+  names the key. The new one has another name than the old: `fk_<table>_<column>`, or that with a mark at its end, cut before the mark
+  where it would pass the 64 characters MySQL allows. Where the
   column it points at, or did, gets another type or `AUTO_INCREMENT` at the same time, the old key has to go first: both wait
   for `--allow-destructive`, and the rest of the sync is done. A new key waits as well where its own column, or the one it points
   at, keeps its old type until then.
