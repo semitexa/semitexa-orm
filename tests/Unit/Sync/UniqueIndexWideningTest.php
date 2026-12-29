@@ -19,6 +19,7 @@ use Semitexa\Orm\Application\Service\Transaction\SingleConnectionAdapter;
 use Semitexa\Orm\Domain\Model\DbIndexState;
 use Semitexa\Orm\Domain\Model\IndexDefinition;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
+use Semitexa\Orm\Exception\InvalidIndexDeclarationException;
 use Semitexa\Orm\Tests\Unit\Schema\FkAwareComparatorStub;
 
 /**
@@ -253,6 +254,31 @@ final class UniqueIndexWideningTest extends TestCase
         $comparator->runCompareIndexes('nodes', [new IndexDefinition(['title_key'], true, 'uniq_node'), new IndexDefinition(['title_key'], true, 'Uniq_older')], [$older], $diff);
         self::assertSame([], $diff->getDropIndexes());
         self::assertSame(['uniq_node'], array_column($diff->getAddIndexes()['nodes'], 'name'));
+    }
+
+    /** A name may have a comma in it: joined by one, the index of the column "a,b" read as that of a and b, and was left as it is. */
+    #[Test]
+    public function an_index_of_a_column_with_a_comma_in_its_name_is_not_that_of_two(): void
+    {
+        $both = new IndexDefinition(['a', 'b'], true, 'uniq_ab');
+
+        self::assertSame(['nodes' => ['uniq_ab']], self::compare($both, new DbIndexState('uniq_ab', ['a,b'], true))->getDropIndexes());
+        self::assertSame(['uniq_ab'], array_column(self::compare($both, new DbIndexState('uniq_other', ['a,b'], true))->getAddIndexes()['nodes'] ?? [], 'name'));
+        self::assertTrue(self::compare($both, new DbIndexState('uniq_ab', ['A', 'b'], true))->isEmpty());
+    }
+
+    /** The database has one name for both, so the second would take the place of the first without a word. */
+    #[Test]
+    public function two_indexes_of_a_table_whose_names_differ_in_their_letters_alone_are_refused(): void
+    {
+        $table = new TableDefinition('nodes');
+        $table->addIndex(new IndexDefinition(['title_key'], true, 'IDX_title'));
+        $table->addIndex(new IndexDefinition(['title_key'], true, 'idx_title'));
+        self::assertCount(1, $table->getIndexes(), 'the same one twice is one');
+
+        $this->expectException(InvalidIndexDeclarationException::class);
+        $this->expectExceptionMessage('"idx_TITLE" is already defined');
+        $table->addIndex(new IndexDefinition(['title_key'], false, 'idx_TITLE'));
     }
 
     private static function compare(IndexDefinition $code, DbIndexState $db): SchemaDiff

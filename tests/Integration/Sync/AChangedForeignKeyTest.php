@@ -15,6 +15,7 @@ use Semitexa\Orm\Application\Service\Schema\SchemaComparator;
 use Semitexa\Orm\Attribute\BelongsTo;
 use Semitexa\Orm\Attribute\Column;
 use Semitexa\Orm\Attribute\FromTable;
+use Semitexa\Orm\Attribute\Index;
 use Semitexa\Orm\Attribute\PrimaryKey;
 use Semitexa\Orm\Domain\Enum\ForeignKeyAction;
 use Semitexa\Orm\Domain\Model\DdlOperation;
@@ -98,6 +99,17 @@ final readonly class RekeyedBookOfARoom
     ) {}
 }
 
+#[FromTable(name: 'rekeyed_book')]
+#[Index(columns: ['shelf_id'], name: 'idx_book_shelf')]
+final readonly class RekeyedBookFoundByItsShelf
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'auto')] #[Column(type: MySqlType::Bigint)] public ?int $id,
+        #[Column(name: 'shelf_id', type: MySqlType::Bigint)] public int $shelf_id = 0,
+        #[BelongsTo(target: RekeyedShelf::class, foreignKey: 'shelf_id')] public ?RekeyedShelf $shelf = null,
+    ) {}
+}
+
 #[FromTable(name: 'rekeyed_note')]
 final readonly class RekeyedNote
 {
@@ -139,6 +151,25 @@ final class AChangedForeignKeyTest extends TestCase
             $this->dropAll();
             $this->orm->shutdown();
         }
+    }
+
+    /**
+     * The key rests on an index of the same column, and MySQL refuses to drop that one (1553): every sync with
+     * --allow-destructive stopped there. It takes the one it made for the key away by itself; one that a hand made stays.
+     *
+     * @param list<string> $left
+     */
+    #[Test]
+    #[TestWith([null, ['idx_book_shelf']])]
+    #[TestWith(['CREATE INDEX by_hand ON rekeyed_book (SHELF_ID)', ['by_hand', 'idx_book_shelf']])]
+    public function an_index_declared_for_the_column_of_a_key_is_made_beside_the_one_the_key_rests_on(?string $first, array $left): void
+    {
+        $this->sync(RekeyedBook::class);
+        $first === null || $this->orm->getAdapter()->execute($first);
+
+        self::assertSame(["Add index 'idx_book_shelf' on 'rekeyed_book'"], $this->sync(RekeyedBookFoundByItsShelf::class, allowDestructive: true));
+        self::assertSame($left, $this->column("SELECT INDEX_NAME AS v FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rekeyed_book' AND INDEX_NAME <> 'PRIMARY' ORDER BY INDEX_NAME"));
+        self::assertSame([], $this->sync(RekeyedBookFoundByItsShelf::class, allowDestructive: true), 'nothing is left to do');
     }
 
     /**

@@ -46,10 +46,11 @@ class TableDefinition
         // Dedupe by effective DDL name: an explicit #[Index] and a #[Filterable]
         // auto-index on the same columns would otherwise emit two CREATE INDEX
         // statements with the same generated name (fatal on SQLite table create).
+        // In any case of letters: to the database IDX_x and idx_x are one name.
         $effectiveName = $this->effectiveIndexName($index);
 
         foreach ($this->indexes as $existing) {
-            if ($this->effectiveIndexName($existing) !== $effectiveName) {
+            if (strtolower($this->effectiveIndexName($existing)) !== strtolower($effectiveName)) {
                 continue;
             }
 

@@ -107,7 +107,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
     protected function compareIndexes(string $tableName, array $codeIndexes, array $dbIndexes, SchemaDiff $diff): void
     {
         // A database knows an index, and a column, by its name in any case: UNIQ_node is there for uniq_node.
-        $structure = static fn (IndexDefinition|DbIndexState $idx): string => strtolower(implode(',', $idx->columns)) . '|' . ($idx->unique ? '1' : '0');
+        $structure = static fn (IndexDefinition|DbIndexState $idx): string => strtolower(implode("\0", $idx->columns)) . '|' . ($idx->unique ? '1' : '0'); // no name holds a null byte, and any may hold a comma
         $dbIndexMap = [];
         foreach ($dbIndexes as $idx) {
             $dbIndexMap[strtolower($idx->name)] = $idx;
@@ -118,7 +118,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
             $codeIndexMap[strtolower($idx->nameIn($tableName))] = $idx;
         }
 
-        // Build structural lookup: "columns|unique" → db index, for matching by structure
+        // Build structural lookup: columns and uniqueness → db index, for matching by structure
         $dbByStructure = [];
         foreach ($dbIndexMap as $dbIdx) {
             if (!$dbIdx->partial) {
@@ -159,7 +159,11 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 // compared by name, and taking it here dropped it twice.
                 $matchedDbNames[strtolower($alike->name)] = true;
                 if (!$idx->namedByUs) {
-                    $diff->addDropIndex($tableName, $alike->name);
+                    // One that a foreign key rests on stays: MySQL refuses to drop it (1553), and takes the one it made
+                    // for the key away by itself when the declared one is there.
+                    if (!$this->refusesToDropTheIndexOfAKey() || !isset($this->fkIndexNames[$tableName . '.' . $alike->name])) {
+                        $diff->addDropIndex($tableName, $alike->name);
+                    }
                     $diff->addAddIndex($tableName, $idx, $idx->nameIn($tableName));
                 }
             } else {
@@ -175,6 +179,11 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 $diff->addDropIndex($tableName, $dbIdx->name);
             }
         }
+    }
+
+    protected function refusesToDropTheIndexOfAKey(): bool
+    {
+        return true;
     }
 
     /**

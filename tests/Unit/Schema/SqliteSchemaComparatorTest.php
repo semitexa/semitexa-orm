@@ -11,6 +11,7 @@ use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Domain\Model\ColumnDefinition;
 use Semitexa\Orm\Domain\Enum\ForeignKeyAction;
 use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
+use Semitexa\Orm\Domain\Model\IndexDefinition;
 use Semitexa\Orm\Application\Service\Schema\SqliteSchemaComparator;
 use Semitexa\Orm\Domain\Model\TableDefinition;
 use Semitexa\Orm\OrmManager;
@@ -121,6 +122,24 @@ final class SqliteSchemaComparatorTest extends TestCase
         ]);
 
         $this->assertSame(['posts' => ['idx_posts_author_id_slug']], $diff->getDropIndexes());
+    }
+
+    /** Nothing there refuses the drop, so one index is left and not two of the same column. On MySQL the key's index stays. */
+    #[Test]
+    public function the_index_of_a_key_s_column_gets_its_declared_name(): void
+    {
+        $orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true));
+        $orm->getAdapter()->execute('CREATE TABLE posts (id TEXT NOT NULL PRIMARY KEY, author_id TEXT NOT NULL REFERENCES posts (id))');
+        $orm->getAdapter()->execute('CREATE INDEX by_hand ON posts (author_id)');
+        $posts = new TableDefinition('posts');
+        $posts->addColumn(new ColumnDefinition(name: 'id', type: SqliteType::Text, phpType: 'string', isPrimaryKey: true, pkStrategy: 'uuid'));
+        $posts->addColumn(new ColumnDefinition(name: 'author_id', type: SqliteType::Text, phpType: 'string'));
+        $posts->addIndex(new IndexDefinition(['author_id'], false, 'idx_author'));
+
+        $diff = (new SqliteSchemaComparator($orm->getAdapter()))->compare(['posts' => $posts]);
+
+        self::assertSame(['posts' => ['by_hand']], $diff->getDropIndexes());
+        self::assertSame(['idx_author'], array_column($diff->getAddIndexes()['posts'] ?? [], 'name'));
     }
 
     #[Test]

@@ -121,6 +121,22 @@ final class AbstractSchemaComparatorTest extends TestCase
         self::assertSame(['customer_id'], $added['orders'][0]['index']->columns);
     }
 
+    /** MySQL refuses to drop what a foreign key rests on, and the sync stopped there with the declared index not made. */
+    #[Test]
+    public function one_that_a_foreign_key_rests_on_is_not_dropped_for_its_name(): void
+    {
+        $diff = new SchemaDiff();
+        (new FkAwareComparatorStub(['orders.fk_orders_customer' => true]))->runCompareIndexes(
+            'orders',
+            [new IndexDefinition(['customer_id'], false, 'idx_orders_by_customer')],
+            [new DbIndexState('fk_orders_customer', ['Customer_ID'], false)],
+            $diff,
+        );
+
+        self::assertSame([], $diff->getDropIndexes());
+        self::assertSame(['idx_orders_by_customer'], array_column($diff->getAddIndexes()['orders'] ?? [], 'name'));
+    }
+
     #[Test]
     public function an_index_that_already_matches_produces_no_change(): void
     {
