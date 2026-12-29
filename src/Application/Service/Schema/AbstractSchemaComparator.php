@@ -183,7 +183,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
     }
 
     /**
-     * In the code but not in the database → ADD, the other way round → DROP, another definition → both.
+     * In the code but not in the database → ADD, the other way round → DROP, another definition → REPLACE.
      *
      * A key is known by its table and column. Two can come out with one name ({@see ForeignKeyDefinition::namedApart()}),
      * and by the name alone the second took the place of the first, which was never made and never mentioned. In MySQL a
@@ -215,31 +215,20 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
         }
 
         foreach ($codeKeys as $at => $key) {
-            foreach ($there[$at] ?? [] as $name => $db) {
-                if (!$key->canBeNamed($db['name'])) {
-                    continue;
+            // Of two that are its own, the one that is as the code says already: replaced as well, the other made two of it.
+            $own = array_filter($there[$at] ?? [], static fn (array $db): bool => $key->canBeNamed($db['name']));
+            $found = array_find_key($own, static fn (array $db): bool => self::changesOf($db, $key) === []) ?? array_key_first($own);
+            if ($found !== null) {
+                $db = $there[$at][$found];
+                unset($there[$at][$found]);
+                $changes = self::changesOf($db, $key);
+                if ($changes !== []) {
+                    // Under a name no key has, not its own of now either: MySQL frees that one only when the statement has ended.
+                    $diff->addReplacedForeignKey($db['name'], self::namedUnlike($names, $key), $changes, [$db['referencedTable'], $db['referencedColumn']]);
                 }
-                unset($there[$at][$name]);
-                if (
-                    $db['referencedTable'] !== $key->referencedTable
-                    || $db['referencedColumn'] !== $key->referencedColumn
-                    || strtoupper($db['onDelete']) !== $key->onDelete->value
-                    || strtoupper($db['onUpdate']) !== $key->onUpdate->value
-                ) {
-                    $diff->addDropForeignKey($db['table'], $db['name']);
-                    $diff->addForeignKey($key->named($db['name']));
-                }
-                continue 2;
+            } elseif (!isset($newTables[$key->table])) {
+                $diff->addForeignKey(self::namedUnlike($names, $key));
             }
-            if (isset($newTables[$key->table])) {
-                continue;
-            }
-            $new = $key;
-            for ($mark = 1; isset($names[strtolower($new->constraintName())]); $mark++) {
-                $new = $key->namedApart($mark);
-            }
-            $names[strtolower($new->constraintName())] = true;
-            $diff->addForeignKey($new);
         }
 
         foreach ($there as $keys) {
@@ -249,6 +238,38 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 }
             }
         }
+    }
+
+    /**
+     * @param array{referencedTable: string, referencedColumn: string, onDelete: string, onUpdate: string, ...} $db
+     * @return list<string> in what the key of the database is not as the code says
+     */
+    private static function changesOf(array $db, ForeignKeyDefinition $key): array
+    {
+        $changes = [];
+        foreach ([
+            'to' => [$db['referencedTable'] . '.' . $db['referencedColumn'], $key->referencedTable . '.' . $key->referencedColumn],
+            'ON DELETE' => [strtoupper($db['onDelete']), $key->onDelete->value],
+            'ON UPDATE' => [strtoupper($db['onUpdate']), $key->onUpdate->value],
+        ] as $what => [$is, $toBe]) {
+            if ($is !== $toBe) {
+                $changes[] = "{$what}: {$is} → {$toBe}";
+            }
+        }
+
+        return $changes;
+    }
+
+    /** @param array<string, true> $names those taken, in lower case; the one given is added */
+    private static function namedUnlike(array &$names, ForeignKeyDefinition $key): ForeignKeyDefinition
+    {
+        $new = $key;
+        for ($mark = 1; isset($names[strtolower($new->constraintName())]); $mark++) {
+            $new = $key->namedApart($mark);
+        }
+        $names[strtolower($new->constraintName())] = true;
+
+        return $new;
     }
 
     /**

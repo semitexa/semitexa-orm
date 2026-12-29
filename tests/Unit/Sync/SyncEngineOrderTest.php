@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Tests\Unit\Sync;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
@@ -16,6 +17,7 @@ use Semitexa\Orm\Domain\Model\DbColumnState;
 use Semitexa\Orm\Domain\Model\DdlOperation;
 use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
+use Semitexa\Orm\Domain\Model\TableDefinition;
 
 final class SyncEngineOrderTest extends TestCase
 {
@@ -53,5 +55,96 @@ final class SyncEngineOrderTest extends TestCase
             'ALTER TABLE `orders` ADD COLUMN `customer_id` BIGINT NULL DEFAULT NULL',
             'ALTER TABLE `orders` ADD CONSTRAINT `fk_orders_customer_id` FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE SET NULL ON UPDATE CASCADE',
         ], (new SyncEngine($this->createStub(DatabaseAdapterInterface::class)))->buildPlan($diff)->toSqlStatements());
+    }
+
+    /**
+     * What a sync does with a key that becomes another one, and what of it waits for --allow-destructive. Without the flag
+     * there is no moment at which neither of the two is in force: the next statement may be the one that fails.
+     *
+     * @param list<string> $done
+     */
+    #[Test]
+    #[DataProvider('replacedKeys')]
+    public function a_key_that_becomes_another_is_replaced_by_one_statement_or_waits(SchemaDiff $diff, array $done): void
+    {
+        $diff->addReplacedForeignKey('fk_old', new ForeignKeyDefinition('orders', 'customer_id', 'customers', 'id', ForeignKeyAction::Cascade, ForeignKeyAction::Restrict, 'fk_new'), ['ON DELETE: X → Y'], ['buyers', 'number']);
+
+        $plan = (new SyncEngine($this->createStub(DatabaseAdapterInterface::class)))->buildPlan($diff);
+
+        self::assertFalse($diff->isEmpty());
+        self::assertSame($done, array_map(static fn (DdlOperation $operation): string => ($operation->isDestructive ? 'held back: ' : '') . $operation->sql, $plan->getOperations()));
+    }
+
+    /** @param array{string, string, MySqlType, string} ...$columns table, column, its type, what changes */
+    private static function altered(array ...$columns): SchemaDiff
+    {
+        $diff = new SchemaDiff();
+        foreach ($columns as [$table, $name, $type, $change]) {
+            $diff->addAlterColumn($table, new ColumnDefinition(name: $name, type: $type, phpType: 'int', nullable: str_ends_with($change, '→ NULL')), [$change]);
+        }
+
+        return $diff;
+    }
+
+    /** @return iterable<string, array{SchemaDiff, list<string>}> */
+    public static function replacedKeys(): iterable
+    {
+        $replace = 'DROP FOREIGN KEY `fk_old`, ADD CONSTRAINT `fk_new` FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE CASCADE ON UPDATE RESTRICT';
+        $drop = 'held back: ALTER TABLE `orders` DROP FOREIGN KEY `fk_old`';
+        $add = 'held back: ALTER TABLE `orders` ADD CONSTRAINT `fk_new` FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE CASCADE ON UPDATE RESTRICT';
+
+        yield 'nothing else changes' => [new SchemaDiff(), ["ALTER TABLE `orders` {$replace}"]];
+        yield 'its column has to have a value from now on' => [self::altered(['orders', 'customer_id', MySqlType::Bigint, 'nullable: NULL → NOT NULL']), [
+            "ALTER TABLE `orders` MODIFY COLUMN `customer_id` BIGINT NOT NULL, {$replace}",
+        ]];
+        yield 'its column may be empty from now on' => [self::altered(['orders', 'customer_id', MySqlType::Bigint, 'nullable: NOT NULL → NULL']), [
+            "ALTER TABLE `orders` MODIFY COLUMN `customer_id` BIGINT NULL DEFAULT NULL, {$replace}",
+        ]];
+        yield 'its column gets a wider type' => [self::altered(['orders', 'Customer_ID', MySqlType::Bigint, 'type: int → bigint']), [
+            "ALTER TABLE `orders` MODIFY COLUMN `Customer_ID` BIGINT NOT NULL, {$replace}",
+        ]];
+        yield 'its column gets a narrower type' => [self::altered(['orders', 'customer_id', MySqlType::Int, 'type: bigint → int']), [
+            "held back: ALTER TABLE `orders` MODIFY COLUMN `customer_id` INT NOT NULL, {$replace}",
+        ]];
+        yield 'the column it points at gets a wider type' => [self::altered(['Customers', 'ID', MySqlType::Bigint, 'type: int → bigint']), [
+            $drop, 'ALTER TABLE `Customers` MODIFY COLUMN `ID` BIGINT NOT NULL', $add,
+        ]];
+        yield 'the column it has pointed at gets a wider type' => [self::altered(['buyers', 'number', MySqlType::Bigint, 'type: int → bigint']), [
+            $drop, 'ALTER TABLE `buyers` MODIFY COLUMN `number` BIGINT NOT NULL', $add,
+        ]];
+        yield 'both of its columns get a wider type' => [self::altered(['orders', 'customer_id', MySqlType::Bigint, 'type: int → bigint'], ['customers', 'id', MySqlType::Bigint, 'type: int → bigint']), [
+            $drop, 'ALTER TABLE `orders` MODIFY COLUMN `customer_id` BIGINT NOT NULL', 'ALTER TABLE `customers` MODIFY COLUMN `id` BIGINT NOT NULL', $add,
+        ]];
+        yield 'the column it points at gets no other type' => [self::altered(['customers', 'id', MySqlType::Bigint, 'default: 1 → 2']), [
+            "ALTER TABLE `orders` {$replace}", 'ALTER TABLE `customers` MODIFY COLUMN `id` BIGINT NOT NULL',
+        ]];
+        yield 'other columns change' => [self::altered(['orders', 'id', MySqlType::Bigint, 'type: int → bigint'], ['invoices', 'customer_id', MySqlType::Bigint, 'type: int → bigint'], ['customers', 'number', MySqlType::Bigint, 'type: int → bigint']), [
+            "ALTER TABLE `orders` {$replace}",
+            'ALTER TABLE `orders` MODIFY COLUMN `id` BIGINT NOT NULL',
+            'ALTER TABLE `invoices` MODIFY COLUMN `customer_id` BIGINT NOT NULL',
+            'ALTER TABLE `customers` MODIFY COLUMN `number` BIGINT NOT NULL',
+        ]];
+        $made = new SchemaDiff();
+        $made->addCreateTable(new TableDefinition('customers'));
+        $made->addAddColumn('orders', new ColumnDefinition(name: 'note', type: MySqlType::Bigint, phpType: 'int'));
+        yield 'the table it points at is made by the same sync' => [$made, [
+            "CREATE TABLE `customers` (\n\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            'ALTER TABLE `orders` ADD COLUMN `note` BIGINT NOT NULL',
+            "ALTER TABLE `orders` {$replace}",
+        ]];
+    }
+
+    /** What is said of the statement names both changes: it is what a person sees where the statement is refused. */
+    #[Test]
+    public function a_column_changed_with_its_key_is_said_with_it(): void
+    {
+        $diff = new SchemaDiff();
+        $diff->addAlterColumn('orders', new ColumnDefinition(name: 'customer_id', type: MySqlType::Bigint, phpType: 'int'), ['type: int → bigint']);
+        $diff->addReplacedForeignKey('fk_old', new ForeignKeyDefinition('orders', 'customer_id', 'customers', 'id', ForeignKeyAction::Cascade, ForeignKeyAction::Restrict, 'fk_new'), ['ON DELETE: X → Y'], ['buyers', 'number']);
+
+        [$only] = (new SyncEngine($this->createStub(DatabaseAdapterInterface::class)))->buildPlan($diff)->getOperations();
+
+        self::assertSame("Alter column 'customer_id' in 'orders': type: int → bigint; replace FK constraint 'fk_old' on 'orders'.customer_id with 'fk_new': ON DELETE: X → Y", $only->description);
+        self::assertSame('customer_id', $only->hasToHaveValue);
     }
 }

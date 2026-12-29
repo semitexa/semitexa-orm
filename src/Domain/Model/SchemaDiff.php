@@ -36,6 +36,9 @@ class SchemaDiff
     /** @var array{table: string, constraintName: string}[] FK constraints to drop */
     private array $dropForeignKeys = [];
 
+    /** @var list<array{constraintName: string, by: ForeignKeyDefinition, changes: non-empty-list<string>, was: array{string, string}}> keys that become another one */
+    private array $replacedForeignKeys = [];
+
     /** @var list<string> tables marked deprecated in the DB that are back in code */
     private array $restoreTables = [];
 
@@ -114,6 +117,17 @@ class SchemaDiff
         $this->dropForeignKeys[] = ['table' => $table, 'constraintName' => $constraintName];
     }
 
+    /**
+     * A key that is there and is to be another one: $by takes the place of the one named $constraintName.
+     *
+     * @param non-empty-list<string> $changes in what they differ, "ON DELETE: RESTRICT → CASCADE"
+     * @param array{string, string} $was the table and the column that the key points at now
+     */
+    public function addReplacedForeignKey(string $constraintName, ForeignKeyDefinition $by, array $changes, array $was): void
+    {
+        $this->replacedForeignKeys[] = ['constraintName' => $constraintName, 'by' => $by, 'changes' => $changes, 'was' => $was];
+    }
+
     /** @return TableDefinition[] */
     public function getCreateTables(): array
     {
@@ -168,6 +182,12 @@ class SchemaDiff
         return $this->dropForeignKeys;
     }
 
+    /** @return list<array{constraintName: string, by: ForeignKeyDefinition, changes: non-empty-list<string>, was: array{string, string}}> */
+    public function getReplacedForeignKeys(): array
+    {
+        return $this->replacedForeignKeys;
+    }
+
     public function isEmpty(): bool
     {
         return $this->createTables === []
@@ -179,6 +199,7 @@ class SchemaDiff
             && $this->addIndexes === []
             && $this->dropIndexes === []
             && $this->addForeignKeys === []
-            && $this->dropForeignKeys === [];
+            && $this->dropForeignKeys === []
+            && $this->replacedForeignKeys === [];
     }
 }

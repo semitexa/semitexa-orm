@@ -17,7 +17,7 @@ use Semitexa\Orm\Tests\Fixture\Schema\ShelfBookModel;
 
 /**
  * Author::$books says nothing of ON DELETE, which is RESTRICT, and Book::$author says CASCADE. A new table of SQLite
- * got a key from each side: the RESTRICT won, and every later sync found the key to add once more
+ * got a key from each side: the order of the models decided which one won, and every later sync found the other to add
  * (tk-orm-shared-column-ledger-misses-two-disagreements).
  */
 final class AKeyBothSidesDeclareTest extends TestCase
