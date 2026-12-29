@@ -12,6 +12,10 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   was found first decided, so one machine planned a change (`NULL → NOT NULL`) of a table that another, on the same versions,
   called up to date. The first model by class name decides now, and `orm:sync` and `orm:status` name both models and what differs.
   Declare the column the same in both; until then a first sync may plan the change to the other definition.
+- A schema change is not left without its history in silence. Where `var/migrations/history` cannot be written (a project mounted
+  read-only, a full disk), the statements that were run are in the command's error output, with the directory. On MySQL a plan
+  that stops half-way keeps the history of what was already done. `orm:sync --output=<file>` that cannot save the plan stops
+  before it changes the database.
 
 ## 2026.12.27.0436 — 2026-12-27
 
