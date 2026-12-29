@@ -78,11 +78,11 @@ final class SchemaCollectorRelationsTest extends TestCase
         $keys = self::keysOf($collector->collect()['shelf_books']);
         $said = "The foreign key '%s' of table 'shelf_books' is declared in two ways: %s in %s, %s in %s. The schema has it as %5\$s does, the last one; declare it the same in both.";
 
-        // ShelfReaderModel writes the column READER_ID: it is the one that may be empty, so its key empties it.
-        self::assertSame(['author_id -> shelf_authors: NO ACTION, CASCADE', 'reader_id -> shelf_readers: SET NULL, SET NULL'], $keys, 'one key of a column');
+        // ShelfReaderModel writes the column READER_ID: the key is on reader_id, and RESTRICT though it may be empty, as it always was.
+        self::assertSame(['author_id -> shelf_authors: NO ACTION, CASCADE', 'reader_id -> shelf_readers: RESTRICT, RESTRICT'], $keys, 'one key of a column');
         self::assertSame([
             sprintf($said, 'author_id', 'ON DELETE CASCADE, ON UPDATE RESTRICT', ShelfBookModel::class . '::$author', 'ON DELETE NO ACTION, ON UPDATE CASCADE', ShelfBookSliceModel::class . '::$writer'),
-            sprintf($said, 'reader_id', 'ON DELETE CASCADE, ON UPDATE CASCADE', ShelfBookModel::class . '::$reader', 'ON DELETE SET NULL by default, ON UPDATE SET NULL by default', ShelfReaderModel::class . '::$books'),
+            sprintf($said, 'reader_id', 'ON DELETE CASCADE, ON UPDATE CASCADE', ShelfBookModel::class . '::$reader', 'ON DELETE RESTRICT by default, ON UPDATE RESTRICT by default', ShelfReaderModel::class . '::$books'),
         ], array_values(array_filter($collector->getWarnings(), static fn (string $warning): bool => !str_starts_with($warning, 'Column '))));
     }
 
@@ -93,7 +93,7 @@ final class SchemaCollectorRelationsTest extends TestCase
         $collector = $this->collect([ShelfReaderModel::class, ShelfBookLoanModel::class, ShelfBookModel::class]);
         $keys = self::keysOf($collector->collect()['shelf_books']);
 
-        self::assertSame(['lent_by -> shelf_readers: RESTRICT, RESTRICT', 'reader_id -> shelf_readers: SET NULL, SET NULL'], $keys, 'a column that may be empty is emptied, unless the relation says otherwise');
+        self::assertSame(['lent_by -> shelf_readers: RESTRICT, RESTRICT', 'reader_id -> shelf_readers: RESTRICT, RESTRICT'], $keys);
         self::assertContains('Relation ' . ShelfBookLoanModel::class . "::\$reader has no foreign key in the schema: another model of table 'shelf_books' has a relation of the same name, and it is the one taken. Give one of the two another name.", $collector->getWarnings());
     }
 
@@ -104,7 +104,7 @@ final class SchemaCollectorRelationsTest extends TestCase
         $keys = self::keysOf($collector->collect()['shelf_books']);
         [$one, $last] = [ShelfBookLoanModel::class . '::$reader', ShelfBookLoanModel::class . '::$lentToAuthor'];
 
-        self::assertSame(['author_id -> shelf_authors: CASCADE, RESTRICT', 'lent_by -> shelf_readers: RESTRICT, RESTRICT', 'lent_to -> shelf_authors: SET NULL, SET NULL', 'reader_id -> shelf_readers: SET NULL, SET NULL'], $keys, 'one of the two that lent_to was given');
+        self::assertSame(['author_id -> shelf_authors: CASCADE, RESTRICT', 'lent_by -> shelf_readers: RESTRICT, RESTRICT', 'lent_to -> shelf_authors: SET NULL, SET NULL', 'reader_id -> shelf_readers: RESTRICT, RESTRICT'], $keys, 'one of the two that lent_to was given: a column that may be empty is emptied, unless the relation says otherwise');
         self::assertContains("The foreign key 'lent_to' of table 'shelf_books' is declared in two ways: to 'shelf_readers' in {$one}, to 'shelf_authors' in {$last}. The schema has it as {$last} does, the last one; declare it the same in both.", $collector->getWarnings());
     }
 

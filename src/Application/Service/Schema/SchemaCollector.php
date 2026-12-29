@@ -355,7 +355,7 @@ class SchemaCollector
         // Kept beside the table, which has only the last relation of a name, whichever model it is of.
         $relation = $table->getRelations()[$propName] ?? null;
         if ($relation !== null && $relation !== $before) {
-            $this->relationKeys->declared($relation, $table->name, $propName, $property->class . '::$' . $propName);
+            $this->relationKeys->declared($relation, $table->name, $property->class . '::$' . $propName);
         }
     }
 

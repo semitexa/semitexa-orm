@@ -17,14 +17,12 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   that stops half-way keeps the history of what was already done. `orm:sync --output=<file>` that cannot save the plan stops
   before it changes the database.
 - On SQLite a new table had two foreign keys on one column when both sides of a relation declare it (`#[BelongsTo]` and
-  `#[HasMany]`): `RESTRICT` of the side that says nothing won over `CASCADE` of the other, and every later `orm:sync` planned
-  the key once more. It has one. A table that has the two already keeps them until it is made anew.
+  `#[HasMany]`): `RESTRICT` of the side that says nothing won over `CASCADE` of the other, and every later `orm:sync` was
+  refused for that key. It has one. A table that has the two already keeps them, and may be refused still, until it is made anew.
 - `orm:sync` and `orm:status` name what two models of a table, or two sides of a relation, say of a foreign key in two ways
   (`ON DELETE`, `ON UPDATE`, the table), a relation that has no key or no pivot table because another model has one
-  of the same name, and a column that only one of two models calls `#[Deprecated]`. Two defaults that are one to the database (`0` and `'0'` in a column of
-  numbers) are named no more, nor are two ways to give a key that the database does not count (`manual`, `uuid`).
-- `#[HasMany]` and `#[OneToOne]` whose `foreignKey` is written in another case than the column (`USER_ID`, `user_id`) know a column
-  that may be empty: its key is `SET NULL` by default, as with the case kept, and not `RESTRICT`. `orm:sync` plans it once.
+  of the same name, and a column that only one of two models calls `#[Deprecated]`. A default written as a number in one model and as its
+  text in the other (`0`, `'0'`) is named no more, nor are two ways to give a key that the database does not number (`manual`, `uuid`).
 - `ResourceModelFactory` makes a model whose column is nullable and whose property is not (a time every new row has and an old one
   may lack). It gave the property null and died with a `TypeError`.
 

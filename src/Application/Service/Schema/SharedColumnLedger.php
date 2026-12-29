@@ -61,8 +61,10 @@ final class SharedColumnLedger
     {
         $default = is_bool($column->default) ? (int) $column->default : $column->default;
         $type = $column->type->canonicalName();
-        // Its text is another value in a BLOB of SQLite, and a fraction's in any column that is not of numbers: 1.2e-7 and '1.2E-7'.
-        $isNumber = is_int($default) ? $type === 'blob' : is_float($default) && preg_match('/int|real|float|double|decimal/', $type) !== 1;
+        // Its text is another value in a BLOB of SQLite, and in a column of texts where PHP writes it with an exponent: 1.2e-7 and '1.2E-7'.
+        $isNumber = (is_int($default) || is_float($default))
+            && ($type === 'blob' || (str_contains((string) $default, 'E') && preg_match('/int|real|float|double|decimal/', $type) !== 1));
+        // Which other strategy gives the key is nothing to the database, nor is 'auto' on a type it does not number.
         $isCounted = $column->pkStrategy === 'auto' && in_array($column->type, [MySqlType::Int, MySqlType::Bigint, SqliteType::Int, SqliteType::Bigint], true);
 
         return [
@@ -73,8 +75,7 @@ final class SharedColumnLedger
                 is_scalar($default), $default instanceof \Stringable => $isNumber ? "default {$default}" : "default '{$default}'",
                 default => 'a default of ' . get_debug_type($default),
             },
-            // Who gives a key that the database does not count is nothing to the database.
-            'key' => $column->isPrimaryKey ? 'primary key (' . ($isCounted ? 'auto' : 'not auto') . ')' : 'no primary key',
+            'key' => $column->isPrimaryKey ? 'primary key (' . ($isCounted ? 'numbered by the database' : 'given by the application') . ')' : 'no primary key',
             'use' => $column->isDeprecated ? 'deprecated' : 'not deprecated',
         ];
     }

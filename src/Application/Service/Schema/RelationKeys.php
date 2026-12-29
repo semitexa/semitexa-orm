@@ -21,13 +21,12 @@ use Semitexa\Orm\Domain\Model\TableDefinition;
  */
 final class RelationKeys
 {
-    /** @var array<int, array{relation: RelationDefinition, table: string, name: string, by: string}> object id => a relation as declared */
+    /** @var array<int, array{relation: RelationDefinition, table: string, by: string}> object id => a relation as declared */
     private array $declared = [];
 
-    /** @param string $name the property, by which the table keeps one relation */
-    public function declared(RelationDefinition $relation, string $table, string $name, string $by): void
+    public function declared(RelationDefinition $relation, string $table, string $by): void
     {
-        $this->declared[spl_object_id($relation)] = ['relation' => $relation, 'table' => $table, 'name' => $name, 'by' => $by];
+        $this->declared[spl_object_id($relation)] = ['relation' => $relation, 'table' => $table, 'by' => $by];
     }
 
     /**
@@ -47,12 +46,11 @@ final class RelationKeys
             }
         }
 
-        foreach ($this->declared as ['relation' => $relation, 'table' => $table, 'name' => $name, 'by' => $by]) {
+        foreach ($this->declared as ['relation' => $relation, 'table' => $table, 'by' => $by]) {
             $keys = self::keysOf($relation, $table, $tables, $targets);
-            // A pivot is made of the relation that the table keeps under a name, so one that only another names is not made.
+            // The table keeps one relation of a name, and keys and pivots are made of those. To a class with no table none is.
             $missing = match (true) {
-                $relation->pivotTable !== null && !isset($tables[$relation->pivotTable])
-                    && ($tables[$table]->getRelations()[$name] ?? null)?->pivotTable !== $relation->pivotTable => "pivot table '{$relation->pivotTable}'",
+                $relation->pivotTable !== null && !isset($tables[$relation->pivotTable]) && isset($targets[$relation->target]) => "pivot table '{$relation->pivotTable}'",
                 array_any($keys, static fn (ForeignKeyDefinition $key): bool => !isset($made[self::place($key)])) => 'foreign key',
                 default => null,
             };
@@ -153,12 +151,12 @@ final class RelationKeys
     /** On the column as the table spells it: a relation may write it in another case. */
     private static function key(RelationDefinition $relation, TableDefinition $owner, string $column, TableDefinition $referenced): ForeignKeyDefinition
     {
-        $on = array_change_key_case($owner->getColumns())[strtolower($column)] ?? null;
-        $default = $relation->type !== 'many_to_many' && $on?->nullable === true ? ForeignKeyAction::SetNull : ForeignKeyAction::Restrict;
+        // RESTRICT where the case differs, as it always was: a key already in a database is not made anew for the sake of a default.
+        $default = $relation->type !== 'many_to_many' && $owner->getColumn($column)?->nullable === true ? ForeignKeyAction::SetNull : ForeignKeyAction::Restrict;
 
         return new ForeignKeyDefinition(
             table: $owner->name,
-            column: $on->name ?? $column,
+            column: array_change_key_case($owner->getColumns())[strtolower($column)]->name ?? $column,
             referencedTable: $referenced->name,
             referencedColumn: $referenced->getPrimaryKey()->name ?? 'id',
             onDelete: $relation->onDelete ?? $default,

@@ -66,7 +66,7 @@ final class SchemaCollectorSharedColumnTest extends TestCase
         self::assertSame(array_map(
             static fn (array $said): string => "Column '{$said[0]}' of table 'notes_of_two' is declared in two ways: {$said[1]} in {$one}, {$said[2]} in {$other}. The schema has it as {$one} does, the first by name; declare it the same in both.",
             [
-                ['id', 'primary key (not auto)', 'primary key (auto)'],
+                ['id', 'primary key (given by the application)', 'primary key (numbered by the database)'],
                 ['made_at', 'NULL', 'NOT NULL'],
                 ['title', 'varchar(32), NOT NULL', 'varchar(64), NULL'],
                 ['state', "default 'new'", 'no default'],
@@ -102,8 +102,14 @@ final class SchemaCollectorSharedColumnTest extends TestCase
     #[TestWith([MySqlType::Boolean, false, '0', []])]
     #[TestWith([MySqlType::Varchar, 1, true, []])]
     #[TestWith([SqliteType::Blob, false, 0, []])]
-    #[TestWith([MySqlType::Decimal, 0.5, '0.5', []])]
-    #[TestWith([SqliteType::Double, 0.5, '0.5', []])]
+    #[TestWith([MySqlType::Varchar, 0.5, '0.5', []])]
+    #[TestWith([MySqlType::Varchar, 1.0, 1, []])]
+    #[TestWith([MySqlType::Decimal, 1.2e-7, '1.2E-7', []])]
+    #[TestWith([MySqlType::Float, 1.2e-7, '1.2E-7', []])]
+    #[TestWith([MySqlType::Double, 1.2e-7, '1.2E-7', []])]
+    #[TestWith([SqliteType::Double, 1.2e-7, '1.2E-7', []])]
+    #[TestWith([SqliteType::Bigint, 1.0e25, '1.0E+25', []])]
+    #[TestWith([SqliteType::Blob, 0.5, '0.5', ['default 0.5', "default '0.5'"]])]
     #[TestWith([MySqlType::Int, 0, '00', ["default '0'", "default '00'"]])]
     #[TestWith([SqliteType::Text, 1.2e-7, '1.2E-7', ['default 1.2E-7', "default '1.2E-7'"]])] // kept there as 1.2e-07
     #[TestWith([SqliteType::Blob, 0, '0', ['default 0', "default '0'"]])] // SQLite keeps a number and a text apart there
@@ -118,7 +124,7 @@ final class SchemaCollectorSharedColumnTest extends TestCase
         self::assertSame($expected === [] ? [] : ["Column 'rank' of table 'notes' is declared in two ways: {$expected[0]} in A, {$expected[1]} in B. The schema has it as A does, the first by name; declare it the same in both."], $warnings);
     }
 
-    /** The database counts a whole number alone: 'auto' of any other key is as good as 'manual'. */
+    /** The database numbers Int and Bigint keys: 'auto' on another type is as good as 'manual'. */
     #[Test]
     #[TestWith([MySqlType::Int, true])]
     #[TestWith([MySqlType::Bigint, true])]
