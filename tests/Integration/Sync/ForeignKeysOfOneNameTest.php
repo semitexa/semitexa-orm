@@ -136,7 +136,7 @@ final class ForeignKeysOfOneNameTest extends TestCase
         $this->database('mysql');
         $this->sync(self::BOTH);
         $both = $this->keys();
-        self::assertSame([self::NAME, self::NAME . '_'], array_map(static fn (string $name): string => substr($name, 0, strlen(self::NAME) + 1), array_values($both)));
+        self::assertEqualsCanonicalizing([self::NAME, self::NAME . '_'], array_map(static fn (string $name): string => substr($name, 0, strlen(self::NAME) + 1), $both));
 
         $this->sync($code, allowDestructive: true); // marks the column
         $this->sync($code, allowDestructive: true);

@@ -5,6 +5,14 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- `orm:sync` plans the same on every machine when two models share a table and declare a column differently. The model whose file
+  was found first decided, so one machine planned a change (`NULL → NOT NULL`) of a table that another, on the same versions,
+  called up to date. The first model by class name decides now, and `orm:sync` and `orm:status` name both models and what differs.
+  Declare the column the same in both; until then a first sync may plan the change to the other definition.
+
 ## 2026.12.27.0436 — 2026-12-27
 
 ### Fixed

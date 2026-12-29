@@ -9,12 +9,6 @@ use Semitexa\Orm\Domain\Model\ColumnDefinition;
 use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
 use Semitexa\Orm\Domain\Model\IndexDefinition;
 use Semitexa\Orm\Domain\Model\TableDefinition;
-
-
-
-
-
-
 use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Orm\Adapter\DatabaseType;
 use Semitexa\Orm\Adapter\DialectResolver;
@@ -42,6 +36,7 @@ class SchemaCollector
     /** @var string[] */
     private array $warnings = [];
     private PivotKeyLedger $pivotKeys;
+    private SharedColumnLedger $sharedColumns;
 
     /**
      * @param string $driver The database driver ('mysql' or 'sqlite')
@@ -60,12 +55,14 @@ class SchemaCollector
         $this->errors = [];
         $this->warnings = [];
         $this->pivotKeys = new PivotKeyLedger();
+        $this->sharedColumns = new SharedColumnLedger();
 
         // A name discovery returns but cannot load (a stale index) is reported.
         $classes = array_values(array_filter($discovered = $this->classDiscovery()->findClassesWithAttribute(FromTable::class), 'class_exists'));
         foreach (array_diff($discovered, $classes) as $missing) {
             $this->errors[] = "Class '{$missing}' carries #[FromTable] but cannot be loaded.";
         }
+        sort($classes); // the order they are found in is the machine's, and the first model of a table decides
         $this->reportUninspected();
         /** @var array<string, TableDefinition> $tables */
         $tables = [];
@@ -176,18 +173,20 @@ class SchemaCollector
         // Only without a declared tenant column: a second, NOT NULL tenant_id failed every insert.
         $tenantAttrs = $ref->getAttributes(TenantScoped::class);
         if ($tenantAttrs !== []) {
-            /** @var TenantScoped $tenantAttr */
-            $tenantAttr = $tenantAttrs[0]->newInstance();
             $tenantColumn = 'tenant_id';
-            if ($tenantAttr->column === null && $table->getColumn($tenantColumn) === null) {
-                $table->addColumn(new ColumnDefinition(
+            if ($tenantAttrs[0]->newInstance()->column === null && !$this->sharedColumns->isDeclaredBy($className, $tableName, $tenantColumn)) {
+                $implied = new ColumnDefinition(
                     name: $tenantColumn,
                     type: $this->resolveDefaultType(),
                     phpType: 'string',
                     nullable: false,
                     length: 64,
                     propertyName: 'tenantId',
-                ));
+                );
+                $this->sharedColumns->check($tableName, $implied, $className, $this->warnings);
+                if ($table->getColumn($tenantColumn) === null) {
+                    $table->addColumn($implied);
+                }
             }
         }
     }
@@ -312,6 +311,7 @@ class SchemaCollector
         }
 
         // Multiple Resources can map to the same table (e.g. base + projection); merge schema — skip column if already defined
+        $this->sharedColumns->check($table->name, $colDef, $className, $this->warnings);
         if ($table->getColumn($columnName) !== null) {
             return;
         }
