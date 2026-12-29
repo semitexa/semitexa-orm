@@ -190,12 +190,14 @@ final class SqliteIndexNamesTest extends TestCase
 
     /** Review of orm#172: an index that lets some pairs in twice was kept for the one the pivot has to have. */
     #[Test]
-    public function an_index_of_a_part_of_the_rows_is_not_taken_for_the_one_of_the_pivot(): void
+    #[TestWith(['(group_id, user_id) WHERE group_id > 1'])]
+    #[TestWith(['(group_id, user_id, nullif(user_id, user_id))'])]
+    public function an_index_that_lets_a_pair_in_twice_is_not_taken_for_the_one_of_the_pivot(string $of): void
     {
         $this->sync();
         $this->nameAsBefore('chat_members', 'group_id', 'user_id');
         $this->database->execute('DROP INDEX uniq_group_id_user_id');
-        $this->database->execute('CREATE UNIQUE INDEX a_part ON chat_members (group_id, user_id) WHERE group_id > 1');
+        $this->database->execute("CREATE UNIQUE INDEX a_part ON chat_members {$of}");
 
         $this->sync();
 

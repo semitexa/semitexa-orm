@@ -8,7 +8,7 @@ readonly class DbIndexState
 {
     /**
      * @param string[] $columns
-     * @param bool $partial it has a WHERE, so the rows that do not meet it are not in it; no model can declare one
+     * @param bool $partial it has a WHERE or an expression, so it does not speak of these columns alone; no model can declare one
      */
     public function __construct(
         public string $name,
