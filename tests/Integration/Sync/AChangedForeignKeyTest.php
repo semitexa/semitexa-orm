@@ -6,6 +6,7 @@ namespace Semitexa\Orm\Tests\Integration\Sync;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Orm\Adapter\MySqlType;
@@ -37,6 +38,12 @@ final readonly class RekeyedRoom
 final readonly class RekeyedSmallShelf
 {
     public function __construct(#[PrimaryKey(strategy: 'auto')] #[Column(type: MySqlType::Int)] public ?int $id) {}
+}
+
+#[FromTable(name: 'rekeyed_shelf')]
+final readonly class RekeyedShelfNumberedByHand
+{
+    public function __construct(#[PrimaryKey(strategy: 'manual')] #[Column(type: MySqlType::Bigint)] public ?int $id) {}
 }
 
 #[FromTable(name: 'rekeyed_book')]
@@ -232,23 +239,24 @@ final class AChangedForeignKeyTest extends TestCase
     }
 
     /**
-     * Both ends of the key get another type. In MySQL that takes the key away first, and the two tables are two statements:
-     * a deploy leaves the key alone, and a sync that is let drop does it all.
+     * The other end of the key gets another type, or numbers its rows from now on. In MySQL that takes the key away first,
+     * and the two tables are two statements: a deploy leaves both alone and does the rest, a sync that is let drop does it all.
+     *
+     * @param class-string $book
+     * @param class-string $shelf
      */
     #[Test]
-    public function a_key_whose_other_end_changes_its_type_goes_only_when_that_is_allowed(): void
+    #[TestWith([RekeyedBookOfASmallShelf::class, RekeyedSmallShelf::class])]
+    #[TestWith([RekeyedBook::class, RekeyedShelfNumberedByHand::class])]
+    public function a_key_whose_other_end_changes_goes_only_when_that_is_allowed(string $book, string $shelf): void
     {
-        $this->sync(RekeyedBookOfASmallShelf::class, shelf: RekeyedSmallShelf::class);
+        $this->sync($book, shelf: $shelf);
         $this->put('rekeyed_shelf');
         $this->orm->getAdapter()->execute('INSERT INTO rekeyed_book (id, shelf_id) VALUES (1, 7)');
         $before = $this->key();
 
-        try {
-            $this->sync(RekeyedBookGoesWithItsShelf::class);
-            self::fail('MySQL changes no type under a key (3780)');
-        } catch (\RuntimeException) {
-            self::assertSame($before, $this->key());
-        }
+        self::assertSame([], $this->sync(RekeyedBookGoesWithItsShelf::class), 'MySQL changes neither under a key (3780, 1833)');
+        self::assertSame($before, $this->key());
 
         $this->sync(RekeyedBookGoesWithItsShelf::class, allowDestructive: true);
         self::assertSame(['rekeyed_shelf', 'CASCADE'], array_slice($this->key(), 1));

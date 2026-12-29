@@ -69,6 +69,13 @@ final class ForeignKeyComparisonTest extends TestCase
         yield 'a name with a word for a mark is not ours' => [['user_profile.image_id'], [self::there('user_profile', 'image_id', name: self::NAME . '_somebody')], ['- ' . self::NAME . '_somebody' . ' user_profile', '+ ' . self::NAME . ' user_profile']];
         yield 'a name of digits only is not ours' => [['user_profile.image_id'], [self::there('user_profile', 'image_id', name: '123')], ['- ' . '123' . ' user_profile', '+ ' . self::NAME . ' user_profile']];
         yield 'a key named by hand is not ours' => [['user.profile_image_id'], [self::there('user', 'profile_image_id', name: 'image_of_a_user')], ['- image_of_a_user user', '+ ' . self::NAME . ' user']];
+
+        // MySQL has room for 64 characters, and a table renamed to a longer name keeps the names of its keys.
+        $long = str_repeat('a', 57);
+        $apart = 'fk_' . str_repeat('a', 52) . '_';
+        yield 'a name of 64 characters' => [["{$long}.x_y"], [], ["+ fk_{$long}_x_y {$long}"]];
+        yield 'a name of 65' => [["{$long}z.x_y"], [], ["+ {$apart}a8652798 {$long}z"]];
+        yield 'a name of 65, for a key that does something else' => [["{$long}z.x_y"], [self::there("{$long}z", 'x_y', onDelete: 'CASCADE', name: $apart . '0123abcd')], ["~ {$apart}0123abcd {$long}z, {$apart}a8652798, ON DELETE: CASCADE → SET NULL"]];
     }
 
     /**

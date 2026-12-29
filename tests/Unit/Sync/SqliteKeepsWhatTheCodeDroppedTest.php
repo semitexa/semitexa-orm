@@ -237,9 +237,12 @@ final class SqliteKeepsWhatTheCodeDroppedTest extends TestCase
 
         self::assertSame(["Add FK constraint 'fk_order_notes_order_id' on 'order_notes'.order_id → 'orders'.id"], array_map(static fn (DdlOperation $refused): string => $refused->description, $plan->getRefusedOperations()));
         self::assertStringContainsString(self::LEFT . "foreign key 'fk_order_notes_order_id' of 'order_notes', still in force", $plan->getSummary());
-        $planned = implode("\n", array_map(static fn (DdlOperation $operation): string => $operation->description, $plan->getOperations()));
-        self::assertStringContainsString('order_id', $planned);
-        self::assertStringNotContainsStringIgnoringCase('replace', $planned, 'nor with the change of its column');
+        // verify:accept-test-change the whole line of the operation says more than that a word is not in it
+        self::assertSame(
+            ["Alter column 'order_id' in 'order_notes': type: INTEGER → TEXT"],
+            array_values(array_map(static fn (DdlOperation $held): string => $held->description, array_filter($plan->getOperations(), static fn (DdlOperation $operation): bool => $operation->isDestructive))),
+            'the column waits by itself, and says nothing of the key',
+        );
     }
 
     /** Found out half way, it would leave what was done before to a caller who holds the transaction. */

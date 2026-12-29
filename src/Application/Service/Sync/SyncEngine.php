@@ -90,7 +90,7 @@ class SyncEngine
             foreach ($alterations as $alteration) {
                 $column = $alteration['column'];
                 $changes = $alteration['changes'];
-                $isDestructive = $this->isAlterDestructive($changes);
+                $isDestructive = $this->isAlterDestructive($changes) || $keys->holdsBack($tableName, $column->name, $changes);
                 [$withKey, $andKey] = $keys->withColumn($tableName, $column->name);
 
                 $plan->addOperation(new DdlOperation(

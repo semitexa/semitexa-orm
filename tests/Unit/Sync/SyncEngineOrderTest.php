@@ -107,13 +107,37 @@ final class SyncEngineOrderTest extends TestCase
             "held back: ALTER TABLE `orders` MODIFY COLUMN `customer_id` INT NOT NULL, {$replace}",
         ]];
         yield 'the column it points at gets a wider type' => [self::altered(['Customers', 'ID', MySqlType::Bigint, 'type: int → bigint']), [
-            $drop, 'ALTER TABLE `Customers` MODIFY COLUMN `ID` BIGINT NOT NULL', $add,
+            $drop, 'held back: ALTER TABLE `Customers` MODIFY COLUMN `ID` BIGINT NOT NULL', $add,
         ]];
         yield 'the column it has pointed at gets a wider type' => [self::altered(['buyers', 'number', MySqlType::Bigint, 'type: int → bigint']), [
-            $drop, 'ALTER TABLE `buyers` MODIFY COLUMN `number` BIGINT NOT NULL', $add,
+            $drop, 'held back: ALTER TABLE `buyers` MODIFY COLUMN `number` BIGINT NOT NULL', $add,
         ]];
         yield 'both of its columns get a wider type' => [self::altered(['orders', 'customer_id', MySqlType::Bigint, 'type: int → bigint'], ['customers', 'id', MySqlType::Bigint, 'type: int → bigint']), [
-            $drop, 'ALTER TABLE `orders` MODIFY COLUMN `customer_id` BIGINT NOT NULL', 'ALTER TABLE `customers` MODIFY COLUMN `id` BIGINT NOT NULL', $add,
+            $drop, 'held back: ALTER TABLE `orders` MODIFY COLUMN `customer_id` BIGINT NOT NULL', 'held back: ALTER TABLE `customers` MODIFY COLUMN `id` BIGINT NOT NULL', $add,
+        ]];
+        yield 'what the old key lets change does not wait with it' => [self::altered(
+            ['customers', 'id', MySqlType::Bigint, 'type: int → bigint'],
+            ['orders', 'customer_id', MySqlType::Bigint, 'nullable: NOT NULL → NULL'],
+            ['orders', 'id', MySqlType::Bigint, 'type: int → bigint'],
+            ['customers', 'number', MySqlType::Bigint, 'type: int → bigint'],
+            ['invoices', 'customer_id', MySqlType::Bigint, 'type: int → bigint'],
+        ), [
+            $drop,
+            'held back: ALTER TABLE `customers` MODIFY COLUMN `id` BIGINT NOT NULL',
+            'ALTER TABLE `customers` MODIFY COLUMN `number` BIGINT NOT NULL',
+            'ALTER TABLE `orders` MODIFY COLUMN `customer_id` BIGINT NULL DEFAULT NULL',
+            'ALTER TABLE `orders` MODIFY COLUMN `id` BIGINT NOT NULL',
+            'ALTER TABLE `invoices` MODIFY COLUMN `customer_id` BIGINT NOT NULL',
+            $add,
+        ]];
+        yield 'an old SET NULL refuses a column that has to have a value' => [self::altered(['customers', 'id', MySqlType::Bigint, 'type: int → bigint'], ['orders', 'Customer_id', MySqlType::Bigint, 'nullable: NULL → NOT NULL']), [
+            $drop, 'held back: ALTER TABLE `customers` MODIFY COLUMN `id` BIGINT NOT NULL', 'held back: ALTER TABLE `orders` MODIFY COLUMN `Customer_id` BIGINT NOT NULL', $add,
+        ]];
+        yield 'the column it points at gets AUTO_INCREMENT' => [self::altered(['customers', 'id', MySqlType::Bigint, 'auto_increment: no → yes']), [
+            $drop, 'held back: ALTER TABLE `customers` MODIFY COLUMN `id` BIGINT NOT NULL', $add,
+        ]];
+        yield 'the column of a table whose name differs in a capital' => [self::altered(['Orders', 'customer_id', MySqlType::Bigint, 'type: int → bigint']), [
+            "ALTER TABLE `orders` {$replace}", 'ALTER TABLE `Orders` MODIFY COLUMN `customer_id` BIGINT NOT NULL',
         ]];
         yield 'the column it points at gets no other type' => [self::altered(['customers', 'id', MySqlType::Bigint, 'default: 1 → 2']), [
             "ALTER TABLE `orders` {$replace}", 'ALTER TABLE `customers` MODIFY COLUMN `id` BIGINT NOT NULL',

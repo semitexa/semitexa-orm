@@ -260,11 +260,15 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
         return $changes;
     }
 
-    /** @param array<string, true> $names those taken, in lower case; the one given is added */
+    /**
+     * Under a name that is free and that MySQL has room for: a table renamed to a longer name keeps its keys, and their names.
+     *
+     * @param array<string, true> $names those taken, in lower case; the one given is added
+     */
     private static function namedUnlike(array &$names, ForeignKeyDefinition $key): ForeignKeyDefinition
     {
         $new = $key;
-        for ($mark = 1; isset($names[strtolower($new->constraintName())]); $mark++) {
+        for ($mark = 1; isset($names[strtolower($new->constraintName())]) || mb_strlen($new->constraintName()) > 64; $mark++) {
             $new = $key->namedApart($mark);
         }
         $names[strtolower($new->constraintName())] = true;

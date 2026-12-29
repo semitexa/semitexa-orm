@@ -19,12 +19,13 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 - On MySQL a relation that gets another `onDelete`, `onUpdate` or target, or whose column may be empty now or not any more, stopped the
   `orm:sync` of a deploy with "1826 Duplicate foreign key constraint name": dropping the old key was held back until
   `--allow-destructive`, and the new one was added under the name still taken. One statement replaces the key now, together with
-  what changes of its own column, without the flag. Rows that the new key refuses leave the old one in place, and the message
+  what changes of its own column, and needs no flag unless that change does. Rows that the new key refuses leave the old one in place, and the message
   names the key. The new one has another name than the old: `fk_<table>_<column>`, or that with a mark at its end. Where the
-  column it points at gets another type as well, the old key goes and the new one comes only with `--allow-destructive`.
+  column it points at, or did, gets another type or `AUTO_INCREMENT` at the same time, the old key has to go first: both wait
+  for `--allow-destructive`, and the rest of the sync is done.
 - On SQLite a new table had two foreign keys on one column when both sides of a relation declare it (`#[BelongsTo]` and
   `#[HasMany]`). Where one side says `CASCADE` and the other nothing, the order of the models decided which of the two won, and every
-  later `orm:sync` was refused for the other. It has one, that of the model whose class name comes last. A table that has the two
+  later `orm:sync` was refused for the other. It has one, the same on every machine. A table that has the two
   already keeps them, and may be refused still, until it is made anew.
 - `orm:sync` and `orm:status` name what two models of a table, or two sides of a relation, say of a foreign key in two ways
   (`ON DELETE`, `ON UPDATE`, the table), a relation that has no key or no pivot table because another model has one

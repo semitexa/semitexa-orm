@@ -18,9 +18,10 @@ use Semitexa\Orm\Domain\Model\SchemaDiff;
  * one. No data goes with it, so it needs no --allow-destructive. As a drop that needs it and an addition that does not,
  * it stopped the sync half-way: the name was still taken.
  *
- * Where a column that a key points at changes its type, in another table and so in another statement, the old key has to
- * be gone before that and the new one can come only after it. Whatever fails between the two leaves the table without
- * either, so both wait for --allow-destructive.
+ * Where a column that a key points at gets another type, or begins or ends to number its rows, that is another table and so
+ * another statement: the old key has to be gone before it and the new one can come only after it. Whatever fails between the
+ * two leaves the table without either, so both wait for --allow-destructive. What the old key does not let change waits with
+ * them, or the sync would end there, with all that is planned after it not done.
  *
  * SQLite changes no key of a table that is there: one that goes is named, and one that comes makes the plan a refused one.
  */
@@ -37,7 +38,7 @@ final readonly class ForeignKeyPlan
         foreach ($this->diff->getReplacedForeignKeys() as ['constraintName' => $old, 'by' => $new, 'changes' => $changes, 'was' => $was]) {
             if ($this->isSqlite || $this->waits($new, $was)) {
                 $this->drop($plan, $new->table, $old);
-            } elseif (!$this->isAltered($new->table, $new->column)) {
+            } elseif (!$this->isChangedWithItsColumn($new)) {
                 $plan->addOperation(new DdlOperation(
                     sql: 'ALTER TABLE ' . SqlIdentifier::quote($new->table) . ' ' . self::replaced($old, $new),
                     type: DdlOperationType::AddForeignKey,
@@ -63,6 +64,24 @@ final readonly class ForeignKeyPlan
         }
 
         return ['', ''];
+    }
+
+    /**
+     * Whether MySQL refuses this change of a column while a key is there that waits.
+     *
+     * @param array<string> $changes
+     */
+    public function holdsBack(string $table, string $column, array $changes): bool
+    {
+        foreach ($this->isSqlite ? [] : $this->diff->getReplacedForeignKeys() as ['by' => $new, 'was' => $was]) {
+            $isRefusedHere = $new->table === $table && strcasecmp($new->column, $column) === 0
+                && array_any($changes, static fn (string $change): bool => str_starts_with($change, 'type:') || $change === 'nullable: NULL → NOT NULL'); // 3780, 1830
+            if (($isRefusedHere || self::isRefusedAtTheOtherEnd($table, $column, $changes, $new, $was)) && $this->waits($new, $was)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @param array<ForeignKeyDefinition> $made those that came with their new columns */
@@ -135,27 +154,40 @@ final readonly class ForeignKeyPlan
         );
     }
 
+    /** Whether the key's own column changes. Two tables may have names that differ in the case of a letter. */
+    private function isChangedWithItsColumn(ForeignKeyDefinition $key): bool
+    {
+        return array_any($this->diff->getAlterColumns()[$key->table] ?? [], static fn (array $altered): bool => strcasecmp($altered['column']->name, $key->column) === 0);
+    }
+
     /**
-     * Whether a column that the key points at, or has pointed at, changes its type.
+     * Whether a column that the key points at, or has pointed at, changes in a way that MySQL refuses under a key.
      *
      * @param array{string, string} $was the table and the column it points at now
      */
     private function waits(ForeignKeyDefinition $new, array $was): bool
     {
-        return $this->isAltered($new->referencedTable, $new->referencedColumn, 'type:') || $this->isAltered($was[0], $was[1], 'type:');
-    }
-
-    /** @param string $what how the change of the column begins, '' for any */
-    private function isAltered(string $table, string $column, string $what = ''): bool
-    {
-        foreach ($this->diff->getAlterColumns() as $of => $columns) {
-            foreach (strcasecmp($of, $table) === 0 ? $columns : [] as ['column' => $altered, 'changes' => $changes]) {
-                if (strcasecmp($altered->name, $column) === 0 && array_any($changes, static fn (string $change): bool => str_starts_with($change, $what))) {
+        foreach ($this->diff->getAlterColumns() as $table => $columns) {
+            foreach ($columns as ['column' => $altered, 'changes' => $changes]) {
+                if (self::isRefusedAtTheOtherEnd($table, $altered->name, $changes, $new, $was)) {
                     return true;
                 }
             }
         }
 
         return false;
+    }
+
+    /**
+     * @param array<string> $changes
+     * @param array{string, string} $was
+     */
+    private static function isRefusedAtTheOtherEnd(string $table, string $column, array $changes, ForeignKeyDefinition $new, array $was): bool
+    {
+        return array_any($changes, static fn (string $change): bool => preg_match('/^(type|auto_increment):/', $change) === 1) // 3780, 1833
+            && array_any(
+                [[$new->referencedTable, $new->referencedColumn], $was],
+                static fn (array $end): bool => strcasecmp($table, $end[0]) === 0 && strcasecmp($column, $end[1]) === 0,
+            );
     }
 }
