@@ -16,6 +16,8 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   read-only, a full disk), the statements that were run are in the command's error output, with the directory. On MySQL a plan
   that stops half-way keeps the history of what was already done. `orm:sync --output=<file>` that cannot save the plan stops
   before it changes the database.
+- `ResourceModelFactory` makes a model whose column is nullable and whose property is not (a time every new row has and an old one
+  may lack). It gave the property null and died with a `TypeError`.
 
 ## 2026.12.27.0436 — 2026-12-27
 
