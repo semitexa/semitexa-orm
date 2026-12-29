@@ -76,6 +76,36 @@ final readonly class ChatCallModel
     ) {}
 }
 
+/** Put together of its words alone, the name of each index here is that of another one. */
+#[FromTable(name: 'chats')]
+#[Index(columns: ['lead_user_id', 'group_id'], unique: true)]
+final readonly class ChatModel
+{
+    /**
+     * @param list<ChatUserModel> $leads
+     * @param list<ChatUserModel> $visitors
+     * @param list<ChatUserModel> $chatVisitors
+     * @param list<ChatUserModel> $people
+     */
+    public function __construct(
+        #[PrimaryKey]
+        #[Column(type: MySqlType::Int)]
+        public int $id,
+        #[Column(type: MySqlType::Int)]
+        public int $lead_user_id,
+        #[Column(type: MySqlType::Int)]
+        public int $group_id,
+        #[ManyToMany(target: ChatUserModel::class, pivotTable: 'chats_lead', foreignKey: 'user_id', relatedKey: 'group_id')]
+        public array $leads = [],
+        #[ManyToMany(target: ChatUserModel::class, pivotTable: 'visit', foreignKey: 'chat_user_id', relatedKey: 'group_id')]
+        public array $visitors = [],
+        #[ManyToMany(target: ChatUserModel::class, pivotTable: 'visit_chat', foreignKey: 'user_id', relatedKey: 'group_id')]
+        public array $chatVisitors = [],
+        #[ManyToMany(target: ChatUserModel::class, pivotTable: 'chat', foreignKey: 'user_id', relatedKey: 'group_id')]
+        public array $people = [],
+    ) {}
+}
+
 /** The name of an index is one for a whole SQLite database (tk-orm-sqlite-two-pivots-of-the-same-columns-cannot-be-made). */
 final class SqliteIndexNamesTest extends TestCase
 {
@@ -104,8 +134,7 @@ final class SqliteIndexNamesTest extends TestCase
         $this->sync();
         $other = $made === 'chat_members' ? 'chat_banned' : 'chat_members';
         $this->database->execute("DROP TABLE {$other}");
-        $this->database->execute("DROP INDEX uniq_{$made}_group_id_user_id");
-        $this->database->execute("CREATE UNIQUE INDEX uniq_group_id_user_id ON {$made} (group_id, user_id)");
+        $this->nameAsBefore($made, 'group_id', 'user_id');
 
         self::assertSame([], array_values(array_filter($this->plan(), static fn (DdlOperation $operation): bool => $operation->tableName === $made)));
         $this->sync();
@@ -114,12 +143,27 @@ final class SqliteIndexNamesTest extends TestCase
         self::assertSame([], $this->plan());
     }
 
+    /** Review of orm#172. An index of a table and a pivot's, two pivots', and the older name of one with what another is called now. */
+    #[Test]
+    public function names_whose_words_read_alike_do_not_meet(): void
+    {
+        $models = [ChatModel::class, ChatUserModel::class];
+        $this->sync($models);
+        self::assertSame([], $this->plan($models));
+
+        $this->nameAsBefore('visit', 'chat_user_id', 'group_id');
+        $this->database->execute('DROP TABLE chat');
+        self::assertNotSame([], $this->plan($models));
+        $this->sync($models);
+        self::assertSame([], $this->plan($models));
+    }
+
     #[Test]
     public function one_name_given_to_the_indexes_of_two_tables_is_said_before_the_sync(): void
     {
         self::assertSame(
             ["Tables 'chat_calls' and 'chat_rooms' each declare an index named 'idx_status'."
-                . ' In this database the name of an index is one for all tables: give each its own.'],
+                . ' In this database the name of an index is one for all tables, so one of the two has to have another.'],
             $this->errors('sqlite', [ChatRoomModel::class, ChatCallModel::class]),
         );
         self::assertSame([], $this->errors('mysql', [ChatRoomModel::class, ChatCallModel::class]), 'there a name belongs to its table');
@@ -136,17 +180,30 @@ final class SqliteIndexNamesTest extends TestCase
         self::assertSame('uniq_group_id_user_id', $tables['chat_banned']->getIndexes()[0]->name);
     }
 
-    private function sync(): void
+    /** Its index as a version before the table was part of the name made it. */
+    private function nameAsBefore(string $pivot, string $foreignKey, string $relatedKey): void
     {
-        foreach ($this->plan() as $operation) {
+        $now = $this->database->execute("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '{$pivot}' AND sql IS NOT NULL")->fetchColumn();
+        self::assertIsString($now);
+        $this->database->execute("DROP INDEX {$now}");
+        $this->database->execute("CREATE UNIQUE INDEX uniq_{$foreignKey}_{$relatedKey} ON {$pivot} ({$foreignKey}, {$relatedKey})");
+    }
+
+    /** @param list<class-string> $models */
+    private function sync(array $models = [ChatGroupModel::class, ChatUserModel::class]): void
+    {
+        foreach ($this->plan($models) as $operation) {
             $this->database->execute($operation->sql);
         }
     }
 
-    /** @return DdlOperation[] */
-    private function plan(): array
+    /**
+     * @param list<class-string> $models
+     * @return DdlOperation[]
+     */
+    private function plan(array $models = [ChatGroupModel::class, ChatUserModel::class]): array
     {
-        $collector = $this->collector('sqlite', [ChatGroupModel::class, ChatUserModel::class]);
+        $collector = $this->collector('sqlite', $models);
         $schema = $collector->collect();
         self::assertSame([], $collector->getErrors());
 
