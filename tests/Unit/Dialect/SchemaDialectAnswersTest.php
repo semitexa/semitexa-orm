@@ -52,5 +52,7 @@ final class SchemaDialectAnswersTest extends TestCase
         self::assertFalse((new SqliteDialect())->dropsForeignKeysBeforeTables());
         self::assertTrue((new MysqlDialect())->hasComments());
         self::assertFalse((new SqliteDialect())->hasComments());
+        self::assertTrue((new MysqlDialect())->namesIndexesPerTable());
+        self::assertFalse((new SqliteDialect())->namesIndexesPerTable());
     }
 }

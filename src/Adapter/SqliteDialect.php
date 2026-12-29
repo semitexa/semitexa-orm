@@ -72,4 +72,9 @@ final class SqliteDialect implements SqlDialect
     {
         return false;
     }
+
+    public function namesIndexesPerTable(): bool
+    {
+        return false;
+    }
 }

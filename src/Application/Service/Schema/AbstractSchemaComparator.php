@@ -113,15 +113,15 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
 
         $codeIndexMap = [];
         foreach ($codeIndexes as $idx) {
-            $name = $idx->name ?? $this->generateIndexName($tableName, $idx->columns, $idx->unique);
-            $codeIndexMap[$name] = $idx;
+            $codeIndexMap[$idx->nameIn($tableName)] = $idx;
         }
 
         // Build structural lookup: "columns|unique" → db index name, for matching by structure
         $dbByStructure = [];
         foreach ($dbIndexMap as $name => $dbIdx) {
-            $structKey = implode(',', $dbIdx->columns) . '|' . ($dbIdx->unique ? '1' : '0');
-            $dbByStructure[$structKey] = $name;
+            if (!$dbIdx->partial) {
+                $dbByStructure[implode(',', $dbIdx->columns) . '|' . ($dbIdx->unique ? '1' : '0')] = $name;
+            }
         }
 
         $matchedDbNames = [];
@@ -134,7 +134,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 // Exact name match — compare structure
                 $dbIdx = $dbIndexMap[$codeName];
                 $matchedDbNames[$codeName] = true;
-                if ($idx->columns !== $dbIdx->columns || $idx->unique !== $dbIdx->unique) {
+                if ($idx->columns !== $dbIdx->columns || $idx->unique !== $dbIdx->unique || $dbIdx->partial) {
                     $diff->addDropIndex($tableName, $codeName);
                     $diff->addAddIndex($tableName, $idx, $codeName);
                     // Not when a foreign key of this table rests on the index: MySQL wants
@@ -155,7 +155,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 // compared by name, and taking it here dropped it twice.
                 $dbName = $dbByStructure[$structKey];
                 $matchedDbNames[$dbName] = true;
-                if ($dbName !== $codeName) {
+                if (!$idx->namedByUs) {
                     $diff->addDropIndex($tableName, $dbName);
                     $diff->addAddIndex($tableName, $idx, $codeName);
                 }
@@ -178,8 +178,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
      */
     protected function generateIndexName(string $tableName, array $columns, bool $unique): string
     {
-        $prefix = $unique ? 'uniq' : 'idx';
-        return $prefix . '_' . $tableName . '_' . implode('_', $columns);
+        return (new IndexDefinition($columns, $unique))->nameIn($tableName);
     }
 
     /**

@@ -77,4 +77,9 @@ final class MysqlDialect implements SqlDialect
     {
         return true;
     }
+
+    public function namesIndexesPerTable(): bool
+    {
+        return true;
+    }
 }

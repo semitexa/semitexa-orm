@@ -210,7 +210,8 @@ final class UniqueIndexWideningTest extends TestCase
         self::assertSame(
             [
                 ['DropIndex', true, 'DROP INDEX "uniq_node"'],
-                ['AddIndex', false, 'CREATE UNIQUE INDEX "uniq_node" ON "nodes" ("tenant_id")'],
+                // verify:accept-test-change held back with its DROP: alone it found the name taken and stopped the sync
+                ['AddIndex', true, 'CREATE UNIQUE INDEX "uniq_node" ON "nodes" ("tenant_id")'],
             ],
             self::operations($sqlite->buildPlan($narrowed)->getOperations()),
         );

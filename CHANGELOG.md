@@ -5,6 +5,16 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- On SQLite `orm:sync` stopped with "index uniq_<a>_<b> already exists" when two pivot tables have the same two columns, such as the
+  members and the banned users of a group. The name has the table and a check sum in it there now. A pivot made before keeps the
+  index it has, on MySQL too. One index name on two tables, such as `#[Index(name:)]` written twice, is refused before anything is
+  changed, and the message names both.
+- On SQLite `orm:sync` without `--allow-destructive` stopped with "index … already exists" when an index had to be made anew under its
+  own name. It leaves that index as it is and does the rest now, as on MySQL. An index with a `WHERE` or an expression is made anew too.
+
 ## 2026.12.29.1016 — 2026-12-29
 
 ### Fixed
