@@ -22,7 +22,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   what changes of its own column, and needs no flag unless that change does. Rows that the new key refuses leave the old one in place, and the message
   names the key. The new one has another name than the old: `fk_<table>_<column>`, or that with a mark at its end. Where the
   column it points at, or did, gets another type or `AUTO_INCREMENT` at the same time, the old key has to go first: both wait
-  for `--allow-destructive`, and the rest of the sync is done.
+  for `--allow-destructive`, any new key on that column with them, and the rest of the sync is done.
 - On SQLite a new table had two foreign keys on one column when both sides of a relation declare it (`#[BelongsTo]` and
   `#[HasMany]`). Where one side says `CASCADE` and the other nothing, the order of the models decided which of the two won, and every
   later `orm:sync` was refused for the other. It has one, the same on every machine. A table that has the two

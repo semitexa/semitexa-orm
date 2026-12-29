@@ -98,6 +98,22 @@ final readonly class RekeyedBookOfARoom
     ) {}
 }
 
+#[FromTable(name: 'rekeyed_note')]
+final readonly class RekeyedNote
+{
+    public function __construct(#[PrimaryKey(strategy: 'auto')] #[Column(type: MySqlType::Bigint)] public ?int $id) {}
+}
+
+#[FromTable(name: 'rekeyed_note')]
+final readonly class RekeyedNoteOnAShelf
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'auto')] #[Column(type: MySqlType::Bigint)] public ?int $id,
+        #[Column(name: 'shelf_id', type: MySqlType::Bigint, nullable: true)] public ?int $shelf_id = null,
+        #[BelongsTo(target: RekeyedShelf::class, foreignKey: 'shelf_id')] public ?RekeyedShelf $shelf = null,
+    ) {}
+}
+
 /**
  * One release later a relation says something else of its key, and the table is there with its rows. orm:sync passes
  * without --allow-destructive, as the deploy runs it. It dropped nothing then and added the new key under a name that
@@ -107,7 +123,7 @@ final class AChangedForeignKeyTest extends TestCase
 {
     use RequiresDatabase;
 
-    private const TABLES = ['rekeyed_book', 'rekeyed_shelf', 'rekeyed_room'];
+    private const TABLES = ['rekeyed_note', 'rekeyed_book', 'rekeyed_shelf', 'rekeyed_room'];
 
     private OrmManager $orm;
 
@@ -264,16 +280,44 @@ final class AChangedForeignKeyTest extends TestCase
         self::assertSame([], $this->sync(RekeyedBookGoesWithItsShelf::class, allowDestructive: true));
     }
 
+    /** A new key on a column that keeps its old type for now was tried all the same: MySQL refused it, and what is planned after it was not done. */
+    #[Test]
+    public function a_new_key_on_a_column_whose_change_waits_waits_with_it(): void
+    {
+        $this->sync(RekeyedBookOfASmallShelf::class, shelf: RekeyedSmallShelf::class, note: RekeyedNote::class);
+        $this->put('rekeyed_shelf');
+        $this->orm->getAdapter()->execute('INSERT INTO rekeyed_book (id, shelf_id) VALUES (1, 7)');
+
+        self::assertSame(["Add column 'shelf_id' to 'rekeyed_note'"], $this->sync(RekeyedBookGoesWithItsShelf::class, note: RekeyedNoteOnAShelf::class));
+
+        $all = $this->sync(RekeyedBookGoesWithItsShelf::class, allowDestructive: true, note: RekeyedNoteOnAShelf::class);
+        self::assertContains("Add FK constraint 'fk_rekeyed_note_shelf_id' on 'rekeyed_note'.shelf_id → 'rekeyed_shelf'.id", $all);
+        self::assertSame([], $this->sync(RekeyedBookGoesWithItsShelf::class, allowDestructive: true, note: RekeyedNoteOnAShelf::class));
+    }
+
+    /** The column it points at grows, and nothing stands in the way: both are done without the flag. */
+    #[Test]
+    public function a_new_key_on_a_column_whose_change_is_done_is_made(): void
+    {
+        $this->sync(RekeyedBookOfARoom::class, shelf: RekeyedSmallShelf::class, note: RekeyedNote::class);
+
+        self::assertSame(
+            ["Add column 'shelf_id' to 'rekeyed_note'", "Alter column 'id' in 'rekeyed_shelf': type: int → bigint", "Add FK constraint 'fk_rekeyed_note_shelf_id' on 'rekeyed_note'.shelf_id → 'rekeyed_shelf'.id"],
+            $this->sync(RekeyedBookOfARoom::class, note: RekeyedNoteOnAShelf::class),
+        );
+    }
+
     /**
      * @param class-string $book
      * @param class-string $shelf
+     * @param class-string|null $note
      * @return list<string> what was done
      */
-    private function sync(string $book, bool $allowDestructive = false, string $shelf = RekeyedShelf::class): array
+    private function sync(string $book, bool $allowDestructive = false, string $shelf = RekeyedShelf::class, ?string $note = null): array
     {
         $discovery = $this->createStub(ClassDiscovery::class);
-        $discovery->method('findClassesWithAttribute')->willReturn([$shelf, RekeyedRoom::class, $book]);
-        // The code knows three tables: any other of a shared database would read as one to mark for a drop.
+        $discovery->method('findClassesWithAttribute')->willReturn([$shelf, RekeyedRoom::class, $book, ...($note === null ? [] : [$note])]);
+        // The code knows these tables: any other of a shared database would read as one to mark for a drop.
         $others = array_diff($this->column('SELECT TABLE_NAME AS v FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()'), self::TABLES);
         $comparator = new SchemaComparator($this->orm->getAdapter(), $this->column('SELECT DATABASE() AS v')[0] ?? '', $others);
         $engine = $this->orm->getSyncEngine();

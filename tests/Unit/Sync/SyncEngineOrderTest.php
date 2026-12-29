@@ -6,6 +6,7 @@ namespace Semitexa\Orm\Tests\Unit\Sync;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\MySqlType;
@@ -106,8 +107,11 @@ final class SyncEngineOrderTest extends TestCase
         yield 'its column gets a narrower type' => [self::altered(['orders', 'customer_id', MySqlType::Int, 'type: bigint → int']), [
             "held back: ALTER TABLE `orders` MODIFY COLUMN `customer_id` INT NOT NULL, {$replace}",
         ]];
-        yield 'the column it points at gets a wider type' => [self::altered(['Customers', 'ID', MySqlType::Bigint, 'type: int → bigint']), [
-            $drop, 'held back: ALTER TABLE `Customers` MODIFY COLUMN `ID` BIGINT NOT NULL', $add,
+        yield 'the column it points at gets a wider type' => [self::altered(['customers', 'ID', MySqlType::Bigint, 'type: int → bigint']), [
+            $drop, 'held back: ALTER TABLE `customers` MODIFY COLUMN `ID` BIGINT NOT NULL', $add,
+        ]];
+        yield 'a column of a table that differs from it in a capital' => [self::altered(['Customers', 'id', MySqlType::Bigint, 'type: int → bigint']), [
+            "ALTER TABLE `orders` {$replace}", 'ALTER TABLE `Customers` MODIFY COLUMN `id` BIGINT NOT NULL',
         ]];
         yield 'the column it has pointed at gets a wider type' => [self::altered(['buyers', 'number', MySqlType::Bigint, 'type: int → bigint']), [
             $drop, 'held back: ALTER TABLE `buyers` MODIFY COLUMN `number` BIGINT NOT NULL', $add,
@@ -156,6 +160,35 @@ final class SyncEngineOrderTest extends TestCase
             'ALTER TABLE `orders` ADD COLUMN `note` BIGINT NOT NULL',
             "ALTER TABLE `orders` {$replace}",
         ]];
+    }
+
+    /**
+     * A new key on a column that keeps its old type until --allow-destructive: MySQL refuses a key between two types.
+     *
+     * @param array{string, string, MySqlType, string} $altered
+     */
+    #[Test]
+    #[TestWith([['customers', 'ID', MySqlType::Bigint, 'type: int → bigint'], true, true, 'the change waits for the old key'])]
+    #[TestWith([['customers', 'id', MySqlType::Bigint, 'type: int → bigint'], false, false, 'nothing holds the change back'])]
+    #[TestWith([['customers', 'id', MySqlType::Int, 'type: bigint → int'], false, true, 'the change itself needs the flag'])]
+    #[TestWith([['invoices', 'Customer_id', MySqlType::Int, 'type: bigint → int'], false, true, 'so does that of its own column'])]
+    #[TestWith([['invoices', 'customer_id', MySqlType::Bigint, 'type: int → bigint'], false, false, 'that of its own column does not'])]
+    #[TestWith([['customers', 'id', MySqlType::Bigint, 'auto_increment: no → yes'], true, false, 'what waits is not the type'])]
+    #[TestWith([['customers', 'number', MySqlType::Int, 'type: bigint → int'], false, false, 'another column'])]
+    #[TestWith([['Customers', 'id', MySqlType::Int, 'type: bigint → int'], false, false, 'another table'])]
+    public function a_new_key_waits_for_the_types_of_its_columns(array $altered, bool $withAReplacedKey, bool $waits, string $why): void
+    {
+        $diff = self::altered($altered);
+        $diff->addForeignKey(new ForeignKeyDefinition('invoices', 'customer_id', 'customers', 'id', ForeignKeyAction::Cascade, ForeignKeyAction::Restrict));
+        if ($withAReplacedKey) {
+            $diff->addReplacedForeignKey('fk_old', new ForeignKeyDefinition('orders', 'customer_id', 'customers', 'id', ForeignKeyAction::Cascade, ForeignKeyAction::Restrict, 'fk_new'), ['ON DELETE: X → Y'], ['customers', 'id']);
+        }
+
+        $operations = (new SyncEngine($this->createStub(DatabaseAdapterInterface::class)))->buildPlan($diff)->getOperations();
+        $new = $operations[count($operations) - 1];
+
+        self::assertStringStartsWith("Add FK constraint 'fk_invoices_customer_id'", $new->description, 'after the columns');
+        self::assertSame($waits, $new->isDestructive, $why);
     }
 
     /** What is said of the statement names both changes: it is what a person sees where the statement is refused. */

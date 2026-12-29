@@ -21,7 +21,7 @@ use Semitexa\Orm\Domain\Model\SchemaDiff;
  * Where a column that a key points at gets another type, or begins or ends to number its rows, that is another table and so
  * another statement: the old key has to be gone before it and the new one can come only after it. Whatever fails between the
  * two leaves the table without either, so both wait for --allow-destructive. What the old key does not let change waits with
- * them, or the sync would end there, with all that is planned after it not done.
+ * them, and so does any new key on what waits, or the sync would end there, with all that is planned after it not done.
  *
  * SQLite changes no key of a table that is there: one that goes is named, and one that comes makes the plan a refused one.
  */
@@ -84,8 +84,11 @@ final readonly class ForeignKeyPlan
         return false;
     }
 
-    /** @param array<ForeignKeyDefinition> $made those that came with their new columns */
-    public function afterColumns(ExecutionPlan $plan, array $made): void
+    /**
+     * @param array<ForeignKeyDefinition> $made those that came with their new columns
+     * @param \Closure(array<string>): bool $isDestructive whether these changes of a column need --allow-destructive by themselves
+     */
+    public function afterColumns(ExecutionPlan $plan, array $made, \Closure $isDestructive): void
     {
         foreach ($this->diff->getReplacedForeignKeys() as ['constraintName' => $old, 'by' => $new, 'was' => $was]) {
             if ($this->isSqlite) {
@@ -96,7 +99,7 @@ final readonly class ForeignKeyPlan
         }
         foreach ($this->diff->getAddForeignKeys() as $key) {
             if (!in_array($key, $made, true)) {
-                $this->add($plan, $key);
+                $this->add($plan, $key, $this->isOnWhatWaits($key, $isDestructive));
             }
         }
     }
@@ -161,6 +164,27 @@ final readonly class ForeignKeyPlan
     }
 
     /**
+     * Whether one of the two columns of a new key keeps its old type until --allow-destructive: they are of two types then,
+     * and MySQL refuses the key (3780).
+     *
+     * @param \Closure(array<string>): bool $isDestructive
+     */
+    private function isOnWhatWaits(ForeignKeyDefinition $key, \Closure $isDestructive): bool
+    {
+        foreach ([[$key->table, $key->column], [$key->referencedTable, $key->referencedColumn]] as [$table, $column]) {
+            foreach ($this->diff->getAlterColumns()[$table] ?? [] as ['column' => $altered, 'changes' => $changes]) {
+                if (strcasecmp($altered->name, $column) === 0
+                    && array_any($changes, static fn (string $change): bool => str_starts_with($change, 'type:'))
+                    && ($isDestructive($changes) || $this->holdsBack($table, $altered->name, $changes))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Whether a column that the key points at, or has pointed at, changes in a way that MySQL refuses under a key.
      *
      * @param array{string, string} $was the table and the column it points at now
@@ -187,7 +211,7 @@ final readonly class ForeignKeyPlan
         return array_any($changes, static fn (string $change): bool => preg_match('/^(type|auto_increment):/', $change) === 1) // 3780, 1833
             && array_any(
                 [[$new->referencedTable, $new->referencedColumn], $was],
-                static fn (array $end): bool => strcasecmp($table, $end[0]) === 0 && strcasecmp($column, $end[1]) === 0,
+                static fn (array $end): bool => $table === $end[0] && strcasecmp($column, $end[1]) === 0,
             );
     }
 }

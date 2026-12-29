@@ -105,7 +105,7 @@ class SyncEngine
         }
 
         // 5. ADD FOREIGN KEYs (safe — all tables already exist at this point)
-        $keys->afterColumns($plan, made: $withColumns);
+        $keys->afterColumns($plan, made: $withColumns, isDestructive: $this->isAlterDestructive(...));
 
         // 6–7. INDEX changes: DROP + ADD
         //
