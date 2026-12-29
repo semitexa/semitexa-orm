@@ -5,6 +5,13 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Fixed
+- On SQLite `orm:sync` stopped with "index uniq_<a>_<b> already exists" when two pivot tables have the same two columns, such as the
+  members and the banned users of a group. The table is part of the index's name there now. A pivot made before keeps the
+  index it has. An index name written by hand (`#[Index(name:)]`) on two tables is refused before anything is changed, and the message names both.
+
 ## 2026.12.29.1016 — 2026-12-29
 
 ### Fixed

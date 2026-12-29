@@ -77,4 +77,7 @@ interface SqlDialect
      * drops it at a later sync; without comments (SQLite) it stays in the database.
      */
     public function hasComments(): bool;
+
+    /** Whether two tables may each have an index of one name (MySQL), or the name is one for the whole database (SQLite). */
+    public function namesIndexesPerTable(): bool;
 }

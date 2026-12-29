@@ -113,8 +113,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
 
         $codeIndexMap = [];
         foreach ($codeIndexes as $idx) {
-            $name = $idx->name ?? $this->generateIndexName($tableName, $idx->columns, $idx->unique);
-            $codeIndexMap[$name] = $idx;
+            $codeIndexMap[$idx->nameIn($tableName)] = $idx;
         }
 
         // Build structural lookup: "columns|unique" → db index name, for matching by structure
@@ -155,7 +154,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 // compared by name, and taking it here dropped it twice.
                 $dbName = $dbByStructure[$structKey];
                 $matchedDbNames[$dbName] = true;
-                if ($dbName !== $codeName) {
+                if (!$idx->namedByUs) {
                     $diff->addDropIndex($tableName, $dbName);
                     $diff->addAddIndex($tableName, $idx, $codeName);
                 }
@@ -178,8 +177,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
      */
     protected function generateIndexName(string $tableName, array $columns, bool $unique): string
     {
-        $prefix = $unique ? 'uniq' : 'idx';
-        return $prefix . '_' . $tableName . '_' . implode('_', $columns);
+        return (new IndexDefinition($columns, $unique))->nameIn($tableName);
     }
 
     /**

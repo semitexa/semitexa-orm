@@ -89,6 +89,7 @@ class SchemaCollector
         }
 
         $this->relationKeys->addTo($tables, $this->warnings);
+        array_push($this->errors, ...IndexNames::usedTwice(DialectResolver::forDriver($this->driver), $tables));
 
         return $tables;
     }
@@ -535,11 +536,7 @@ class SchemaCollector
                     phpType: 'int',
                     nullable: false,
                 ));
-                $pivot->addIndex(new IndexDefinition(
-                    columns: [$foreignKey, $relatedKey],
-                    unique: true,
-                    name: 'uniq_' . $foreignKey . '_' . $relatedKey,
-                ));
+                $pivot->addIndex(IndexNames::ofPivot(DialectResolver::forDriver($this->driver), $pivotTable, $foreignKey, $relatedKey));
                 $tables[$pivotTable] = $pivot;
             }
         }
