@@ -76,6 +76,25 @@ final class SyncHistoryTest extends TestCase
         }
     }
 
+    /** PHP may write its errors to a file, and whoever ran the command would not know of them. */
+    #[Test]
+    public function it_is_said_on_stderr_too_when_the_error_log_is_a_file(): void
+    {
+        $command = new AuditLogger($this->dir . '/a-file/history', $this->dir . '/stderr.txt');
+        $command->log(array_values(self::plan(self::TWO)->getOperations()));
+
+        self::assertSame(
+            "The schema was changed, and its history could not be written to '{$this->dir}/a-file/history': let this user write there. The statements that were run:\n" . implode(";\n", self::TWO) . ";\n",
+            file_get_contents($this->dir . '/stderr.txt'),
+        );
+        self::assertSame(3, substr_count($this->said(), '[Semitexa] '));
+
+        unlink($this->dir . '/stderr.txt');
+        ini_set('error_log', '');
+        $command->log(array_values(self::plan(['SELECT 1'])->getOperations()));
+        self::assertFileDoesNotExist($this->dir . '/stderr.txt', 'the error log is STDERR itself then: not said twice');
+    }
+
     /** One of the two files is not the whole history. */
     #[Test]
     #[TestWith(['json'])]
@@ -107,7 +126,7 @@ final class SyncHistoryTest extends TestCase
         $wrapper::$refused = $refused;
         stream_wrapper_register('synchistory', $wrapper::class);
         try {
-            (new AuditLogger('synchistory://history'))->log(array_values(self::plan(self::TWO)->getOperations()));
+            (new AuditLogger('synchistory://history', $this->dir . '/stderr.txt'))->log(array_values(self::plan(self::TWO)->getOperations()));
         } finally {
             stream_wrapper_unregister('synchistory');
         }
@@ -153,7 +172,7 @@ final class SyncHistoryTest extends TestCase
 
     private function engine(string $history): SyncEngine
     {
-        return new SyncEngine(new SqliteAdapter('sqlite::memory:'), new AuditLogger($this->dir . '/' . $history));
+        return new SyncEngine(new SqliteAdapter('sqlite::memory:'), new AuditLogger($this->dir . '/' . $history, $this->dir . '/stderr.txt'));
     }
 
     private function stopped(SyncEngine $engine): string

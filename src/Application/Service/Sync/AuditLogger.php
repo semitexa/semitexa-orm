@@ -11,11 +11,12 @@ class AuditLogger
 {
     public function __construct(
         private readonly string $historyDir,
+        private readonly string $stderr = 'php://stderr',
     ) {}
 
     /**
      * The database has these already. A history that cannot be written (a project mounted read-only, a full disk) is
-     * said in PHP's error log with the SQL itself. That is STDERR for a command: a deploy has it in its output.
+     * said on STDERR with the SQL itself: a deploy has it in its output. And in PHP's error log, where that is another place.
      *
      * @param list<DdlOperation> $operations
      */
@@ -65,9 +66,13 @@ class AuditLogger
             return;
         }
 
-        FallbackErrorLogger::log("The schema was changed, and its history could not be written to '{$this->historyDir}': let this user write there. The statements that were run:");
-        foreach ($operations as $op) {
-            FallbackErrorLogger::log($op->sql . ';');
+        // Where PHP has no error log of its own, a command's is STDERR.
+        $elsewhere = !in_array(ini_get('error_log'), ['', false], true);
+        foreach (["The schema was changed, and its history could not be written to '{$this->historyDir}': let this user write there. The statements that were run:", ...array_map(static fn (DdlOperation $op): string => $op->sql . ';', $operations)] as $line) {
+            FallbackErrorLogger::log($line);
+            if ($elsewhere) {
+                @file_put_contents($this->stderr, $line . "\n", FILE_APPEND);
+            }
         }
     }
 
