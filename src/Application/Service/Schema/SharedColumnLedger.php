@@ -20,6 +20,9 @@ final class SharedColumnLedger
     /** @var array<string, array<string, array{says: array<string, string>, by: string}>> table => column => its first definition */
     private array $taken = [];
 
+    /** @var array<string, array<string, array<string, true>>> table => column => the models that declare it */
+    private array $declared = [];
+
     /**
      * Records the first definition of a column; adds a warning to $warnings when a later one says otherwise of what
      * a database has of the column.
@@ -28,6 +31,7 @@ final class SharedColumnLedger
      */
     public function check(string $table, ColumnDefinition $column, string $by, array &$warnings): void
     {
+        $this->declared[$table][$column->name][$by] = true;
         $says = self::said($column);
         $first = $this->taken[$table][$column->name] ??= ['says' => $says, 'by' => $by];
         $differs = array_diff_assoc($says, $first['says']);
@@ -45,6 +49,11 @@ final class SharedColumnLedger
         }
     }
 
+    public function isDeclaredBy(string $model, string $table, string $column): bool
+    {
+        return isset($this->declared[$table][$column][$model]);
+    }
+
     /** @return array<string, string> each part of the definition in the words of SQL */
     private static function said(ColumnDefinition $column): array
     {
@@ -55,8 +64,10 @@ final class SharedColumnLedger
             'null' => $column->nullable ? 'NULL' : 'NOT NULL',
             'default' => match (true) {
                 $default === null => 'no default',
-                is_bool($default) => "default '" . (int) $default . "'",
-                is_scalar($default), $default instanceof \Stringable => "default '{$default}'",
+                is_bool($default) => 'default ' . (int) $default,
+                // SQLite keeps a number and a text apart in a BLOB column.
+                is_int($default), is_float($default) => "default {$default}",
+                is_string($default), $default instanceof \Stringable => "default '{$default}'",
                 default => 'a default of ' . get_debug_type($default),
             },
             'key' => $column->isPrimaryKey ? "primary key ({$column->pkStrategy})" : 'no primary key',

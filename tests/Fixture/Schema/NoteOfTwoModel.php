@@ -29,5 +29,7 @@ final readonly class NoteOfTwoModel
         public string $code,
         #[Column(type: MySqlType::Boolean, default: false)]
         public bool $open,
+        #[Column(type: MySqlType::Int, default: 0)]
+        public int $rank,
     ) {}
 }

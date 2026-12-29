@@ -173,19 +173,20 @@ class SchemaCollector
         // Only without a declared tenant column: a second, NOT NULL tenant_id failed every insert.
         $tenantAttrs = $ref->getAttributes(TenantScoped::class);
         if ($tenantAttrs !== []) {
-            /** @var TenantScoped $tenantAttr */
-            $tenantAttr = $tenantAttrs[0]->newInstance();
             $tenantColumn = 'tenant_id';
-            if ($tenantAttr->column === null && $table->getColumn($tenantColumn) === null) {
-                $table->addColumn($implied = new ColumnDefinition(
+            if ($tenantAttrs[0]->newInstance()->column === null && !$this->sharedColumns->isDeclaredBy($className, $tableName, $tenantColumn)) {
+                $implied = new ColumnDefinition(
                     name: $tenantColumn,
                     type: $this->resolveDefaultType(),
                     phpType: 'string',
                     nullable: false,
                     length: 64,
                     propertyName: 'tenantId',
-                ));
+                );
                 $this->sharedColumns->check($tableName, $implied, $className, $this->warnings);
+                if ($table->getColumn($tenantColumn) === null) {
+                    $table->addColumn($implied);
+                }
             }
         }
     }

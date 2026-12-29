@@ -27,6 +27,8 @@ final readonly class NoteOfTwoSliceModel
         public string $code,
         #[Column(type: MySqlType::Boolean, default: 0)]
         public bool $open,
+        #[Column(type: MySqlType::Int, default: '0')]
+        public int $rank,
         #[Column(type: MySqlType::Int)]
         public int $pages,
         #[Column(type: MySqlType::Varchar, length: 64)]
