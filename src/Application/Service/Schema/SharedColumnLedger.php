@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Application\Service\Schema;
 
+use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Domain\Model\ColumnDefinition;
 
 /**
@@ -58,18 +60,21 @@ final class SharedColumnLedger
     private static function said(ColumnDefinition $column): array
     {
         $default = is_bool($column->default) ? (int) $column->default : $column->default;
+        $type = $column->type->canonicalName();
+        // Its text is another value in a BLOB of SQLite, and a fraction's in any column that is not of numbers: 1.2e-7 and '1.2E-7'.
+        $isNumber = is_int($default) ? $type === 'blob' : is_float($default) && preg_match('/int|real|float|double|decimal/', $type) !== 1;
+        $isCounted = $column->pkStrategy === 'auto' && in_array($column->type, [MySqlType::Int, MySqlType::Bigint, SqliteType::Int, SqliteType::Bigint], true);
 
         return [
             'type' => $column->type->canonicalName($column->length, $column->precision, $column->scale),
             'null' => $column->nullable ? 'NULL' : 'NOT NULL',
             'default' => match (true) {
                 $default === null => 'no default',
-                // The type of the column makes one of 0 and '0', but for a BLOB of SQLite.
-                is_scalar($default), $default instanceof \Stringable => !is_string($default) && $column->type->canonicalName() === 'blob' ? "default {$default}" : "default '{$default}'",
+                is_scalar($default), $default instanceof \Stringable => $isNumber ? "default {$default}" : "default '{$default}'",
                 default => 'a default of ' . get_debug_type($default),
             },
             // Who gives a key that the database does not count is nothing to the database.
-            'key' => $column->isPrimaryKey ? 'primary key (' . ($column->pkStrategy === 'auto' ? 'auto' : 'not auto') . ')' : 'no primary key',
+            'key' => $column->isPrimaryKey ? 'primary key (' . ($isCounted ? 'auto' : 'not auto') . ')' : 'no primary key',
             'use' => $column->isDeprecated ? 'deprecated' : 'not deprecated',
         ];
     }

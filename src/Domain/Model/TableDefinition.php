@@ -22,7 +22,7 @@ class TableDefinition
     /** @var array<string, RelationDefinition> property => relation */
     private array $relations = [];
 
-    /** @var array<string, ForeignKeyDefinition> column in lower case => its key */
+    /** @var array<string, ForeignKeyDefinition> column => its key */
     private array $foreignKeys = [];
 
     private ?ColumnDefinition $primaryKey = null;
@@ -85,7 +85,7 @@ class TableDefinition
     /** A column has one key: each side of a relation adds it, and the last one stays. */
     public function addForeignKey(ForeignKeyDefinition $fk): void
     {
-        $this->foreignKeys[strtolower($fk->column)] = $fk;
+        $this->foreignKeys[$fk->column] = $fk;
     }
 
     public function addRelation(

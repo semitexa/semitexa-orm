@@ -23,7 +23,11 @@ final readonly class ShelfBookLoanModel
         #[Column(type: MySqlType::Varchar, length: 36)]
         public string $id,
         #[Column(type: MySqlType::Int)]
+        public int $lent_by,
+        #[Column(type: MySqlType::Int)]
         public ?int $lent_to = null,
+        #[BelongsTo(target: ShelfReaderModel::class, foreignKey: 'lent_by')]
+        public ?ShelfReaderModel $lender = null,
         #[BelongsTo(target: ShelfReaderModel::class, foreignKey: 'lent_to')]
         public ?ShelfReaderModel $reader = null,
         #[BelongsTo(target: ShelfAuthorModel::class, foreignKey: 'lent_to')]

@@ -102,7 +102,10 @@ final class SchemaCollectorSharedColumnTest extends TestCase
     #[TestWith([MySqlType::Boolean, false, '0', []])]
     #[TestWith([MySqlType::Varchar, 1, true, []])]
     #[TestWith([SqliteType::Blob, false, 0, []])]
+    #[TestWith([MySqlType::Decimal, 0.5, '0.5', []])]
+    #[TestWith([SqliteType::Double, 0.5, '0.5', []])]
     #[TestWith([MySqlType::Int, 0, '00', ["default '0'", "default '00'"]])]
+    #[TestWith([SqliteType::Text, 1.2e-7, '1.2E-7', ['default 1.2E-7', "default '1.2E-7'"]])] // kept there as 1.2e-07
     #[TestWith([SqliteType::Blob, 0, '0', ['default 0', "default '0'"]])] // SQLite keeps a number and a text apart there
     public function a_default_is_another_one_only_where_the_database_has_another(DatabaseType $type, mixed $one, mixed $other, array $expected): void
     {
@@ -113,6 +116,41 @@ final class SchemaCollectorSharedColumnTest extends TestCase
         }
 
         self::assertSame($expected === [] ? [] : ["Column 'rank' of table 'notes' is declared in two ways: {$expected[0]} in A, {$expected[1]} in B. The schema has it as A does, the first by name; declare it the same in both."], $warnings);
+    }
+
+    /** The database counts a whole number alone: 'auto' of any other key is as good as 'manual'. */
+    #[Test]
+    #[TestWith([MySqlType::Int, true])]
+    #[TestWith([MySqlType::Bigint, true])]
+    #[TestWith([SqliteType::Int, true])]
+    #[TestWith([SqliteType::Bigint, true])]
+    #[TestWith([MySqlType::Varchar, false])]
+    #[TestWith([SqliteType::Text, false])]
+    #[TestWith([MySqlType::SmallInt, false])]
+    public function a_key_is_another_one_only_where_the_database_counts_it(DatabaseType $type, bool $named): void
+    {
+        $warnings = [];
+        $ledger = new SharedColumnLedger();
+        foreach (['auto', 'manual'] as $strategy) {
+            $ledger->check('notes', new ColumnDefinition(name: 'id', type: $type, phpType: 'mixed', nullable: false, isPrimaryKey: true, pkStrategy: $strategy), $strategy, $warnings);
+        }
+
+        self::assertCount($named ? 1 : 0, $warnings);
+    }
+
+    /** A default that is an object is written as a text is. */
+    #[Test]
+    public function an_object_for_a_default_is_a_text(): void
+    {
+        $zero = new class implements \Stringable { public function __toString(): string { return '0'; } };
+        foreach ([[$zero, '0', 0], [$zero, 0, 1]] as [$one, $other, $expected]) {
+            $warnings = [];
+            $ledger = new SharedColumnLedger();
+            foreach ([$one, $other] as $model => $default) {
+                $ledger->check('notes', new ColumnDefinition(name: 'data', type: SqliteType::Blob, phpType: 'mixed', nullable: false, default: $default), "M{$model}", $warnings);
+            }
+            self::assertCount($expected, $warnings);
+        }
     }
 
     /** A model with a tenant column of its own does not disagree with what its #[TenantScoped] would imply. */

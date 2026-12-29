@@ -8,13 +8,16 @@ use Semitexa\Orm\Adapter\MySqlType;
 use Semitexa\Orm\Attribute\BelongsTo;
 use Semitexa\Orm\Attribute\Column;
 use Semitexa\Orm\Attribute\FromTable;
+use Semitexa\Orm\Attribute\ManyToMany;
 use Semitexa\Orm\Attribute\PrimaryKey;
 use Semitexa\Orm\Domain\Enum\ForeignKeyAction;
+use Semitexa\Orm\Domain\Enum\RelationWritePolicy;
 
 /** The second model of the table of {@see ShelfBookModel}: it has the key of the author under another name, and the pages in use. */
 #[FromTable(name: 'shelf_books')]
 final readonly class ShelfBookSliceModel
 {
+    /** @param list<ShelfAuthorModel|int> $editors */
     public function __construct(
         #[PrimaryKey(strategy: 'uuid')]
         #[Column(type: MySqlType::Varchar, length: 36)]
@@ -28,5 +31,8 @@ final readonly class ShelfBookSliceModel
         public int $pages = 0,
         #[BelongsTo(target: ShelfAuthorModel::class, foreignKey: 'author_id', onDelete: ForeignKeyAction::NoAction, onUpdate: ForeignKeyAction::Cascade)]
         public ?ShelfAuthorModel $writer = null,
+        /** By another pivot than {@see ShelfBookLoanModel} has under this name. */
+        #[ManyToMany(target: ShelfAuthorModel::class, pivotTable: 'shelf_proofs', foreignKey: 'book_id', relatedKey: 'reader_id', writePolicy: RelationWritePolicy::SyncPivotOnly)]
+        public array $editors = [],
     ) {}
 }

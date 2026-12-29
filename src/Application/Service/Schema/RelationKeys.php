@@ -21,12 +21,13 @@ use Semitexa\Orm\Domain\Model\TableDefinition;
  */
 final class RelationKeys
 {
-    /** @var array<int, array{relation: RelationDefinition, table: string, by: string}> object id => a relation as declared */
+    /** @var array<int, array{relation: RelationDefinition, table: string, name: string, by: string}> object id => a relation as declared */
     private array $declared = [];
 
-    public function declared(RelationDefinition $relation, string $table, string $by): void
+    /** @param string $name the property, by which the table keeps one relation */
+    public function declared(RelationDefinition $relation, string $table, string $name, string $by): void
     {
-        $this->declared[spl_object_id($relation)] = ['relation' => $relation, 'table' => $table, 'by' => $by];
+        $this->declared[spl_object_id($relation)] = ['relation' => $relation, 'table' => $table, 'name' => $name, 'by' => $by];
     }
 
     /**
@@ -46,12 +47,22 @@ final class RelationKeys
             }
         }
 
-        foreach ($this->declared as ['relation' => $relation, 'table' => $table, 'by' => $by]) {
-            foreach (self::keysOf($relation, $table, $tables, $targets) as $key) {
-                $has = $made[self::place($key)] ?? null;
-                $warning = $has === null
-                    ? "Relation {$by} has no foreign key in the schema: another model of table '{$table}' has a relation of the same name over another column, and it is the one taken. Give one of the two another name."
-                    : $this->difference($relation, $key, $by, $has['relation'], $has['key']);
+        foreach ($this->declared as ['relation' => $relation, 'table' => $table, 'name' => $name, 'by' => $by]) {
+            $keys = self::keysOf($relation, $table, $tables, $targets);
+            // A pivot is made of the relation that the table keeps under a name, so one that only another names is not made.
+            $missing = match (true) {
+                $relation->pivotTable !== null && !isset($tables[$relation->pivotTable])
+                    && ($tables[$table]->getRelations()[$name] ?? null)?->pivotTable !== $relation->pivotTable => "pivot table '{$relation->pivotTable}'",
+                array_any($keys, static fn (ForeignKeyDefinition $key): bool => !isset($made[self::place($key)])) => 'foreign key',
+                default => null,
+            };
+            if ($missing !== null) {
+                $warnings[] = "Relation {$by} has no {$missing} in the schema: another model of table '{$table}' has a relation of the same name, and it is the one taken. Give one of the two another name.";
+                continue;
+            }
+            foreach ($keys as $key) {
+                $has = $made[self::place($key)];
+                $warning = $this->difference($relation, $key, $by, $has['relation'], $has['key']);
                 if ($warning !== null) {
                     $warnings[] = $warning;
                 }
@@ -91,10 +102,10 @@ final class RelationKeys
         );
     }
 
-    /** Neither part can hold a null byte; a column is the same one in any case. */
+    /** Neither part can hold a null byte. */
     private static function place(ForeignKeyDefinition $key): string
     {
-        return $key->table . "\0" . strtolower($key->column);
+        return $key->table . "\0" . $key->column;
     }
 
     /** @return array<string, string> model => its table */
@@ -130,21 +141,24 @@ final class RelationKeys
         }
         if ($relation->type === 'many_to_many') {
             return $relation->pivotTable === null || $relation->relatedKey === null || !isset($tables[$relation->pivotTable]) ? [] : [
-                self::key($relation, $tables[$relation->pivotTable], $relation->foreignKey, $tables[$table], ForeignKeyAction::Restrict),
-                self::key($relation, $tables[$relation->pivotTable], $relation->relatedKey, $tables[$target], ForeignKeyAction::Restrict),
+                self::key($relation, $tables[$relation->pivotTable], $relation->foreignKey, $tables[$table]),
+                self::key($relation, $tables[$relation->pivotTable], $relation->relatedKey, $tables[$target]),
             ];
         }
         [$owner, $referenced] = $relation->type === 'belongs_to' ? [$tables[$table], $tables[$target]] : [$tables[$target], $tables[$table]];
-        $mayBeEmpty = $owner->getColumn($relation->foreignKey)?->nullable === true;
 
-        return [self::key($relation, $owner, $relation->foreignKey, $referenced, $mayBeEmpty ? ForeignKeyAction::SetNull : ForeignKeyAction::Restrict)];
+        return [self::key($relation, $owner, $relation->foreignKey, $referenced)];
     }
 
-    private static function key(RelationDefinition $relation, TableDefinition $owner, string $column, TableDefinition $referenced, ForeignKeyAction $default): ForeignKeyDefinition
+    /** On the column as the table spells it: a relation may write it in another case. */
+    private static function key(RelationDefinition $relation, TableDefinition $owner, string $column, TableDefinition $referenced): ForeignKeyDefinition
     {
+        $on = array_change_key_case($owner->getColumns())[strtolower($column)] ?? null;
+        $default = $relation->type !== 'many_to_many' && $on?->nullable === true ? ForeignKeyAction::SetNull : ForeignKeyAction::Restrict;
+
         return new ForeignKeyDefinition(
             table: $owner->name,
-            column: $column,
+            column: $on->name ?? $column,
             referencedTable: $referenced->name,
             referencedColumn: $referenced->getPrimaryKey()->name ?? 'id',
             onDelete: $relation->onDelete ?? $default,

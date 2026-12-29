@@ -20,9 +20,11 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   `#[HasMany]`): `RESTRICT` of the side that says nothing won over `CASCADE` of the other, and every later `orm:sync` planned
   the key once more. It has one. A table that has the two already keeps them until it is made anew.
 - `orm:sync` and `orm:status` name what two models of a table, or two sides of a relation, say of a foreign key in two ways
-  (`ON DELETE`, `ON UPDATE`, the table), a relation that has no key because another model has one of the same name, and a column
-  that only one of two models calls `#[Deprecated]`. Two defaults that are one to the database (`0` and `'0'` in a column of
+  (`ON DELETE`, `ON UPDATE`, the table), a relation that has no key or no pivot table because another model has one
+  of the same name, and a column that only one of two models calls `#[Deprecated]`. Two defaults that are one to the database (`0` and `'0'` in a column of
   numbers) are named no more, nor are two ways to give a key that the database does not count (`manual`, `uuid`).
+- `#[HasMany]` and `#[OneToOne]` whose `foreignKey` is written in another case than the column (`USER_ID`, `user_id`) know a column
+  that may be empty: its key is `SET NULL` by default, as with the case kept, and not `RESTRICT`. `orm:sync` plans it once.
 - `ResourceModelFactory` makes a model whose column is nullable and whose property is not (a time every new row has and an old one
   may lack). It gave the property null and died with a `TypeError`.
 
