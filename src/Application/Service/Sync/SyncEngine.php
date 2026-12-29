@@ -142,7 +142,7 @@ class SyncEngine
                     $widened = $diff->isUniqueIndexWidened($tableName, $indexName);
 
                     if ($this->isSqlite()) {
-                        // SQLite: separate DROP and CREATE
+                        // SQLite: separate DROP and CREATE, held back together: a CREATE whose DROP is left out finds the name taken
                         $plan->addOperation(new DdlOperation(
                             sql: 'DROP INDEX ' . SqlIdentifier::quote($indexName, $q),
                             type: DdlOperationType::DropIndex,
@@ -154,7 +154,7 @@ class SyncEngine
                             sql: $this->generateAddIndex($tableName, $index, $indexName),
                             type: DdlOperationType::AddIndex,
                             tableName: $tableName,
-                            isDestructive: false,
+                            isDestructive: !$widened,
                             description: "Recreate index '{$indexName}' on '{$tableName}'",
                         ));
                     } else {

@@ -19,6 +19,7 @@ use Semitexa\Orm\Attribute\Index;
 use Semitexa\Orm\Attribute\ManyToMany;
 use Semitexa\Orm\Attribute\PrimaryKey;
 use Semitexa\Orm\Domain\Model\DdlOperation;
+use Semitexa\Orm\Domain\Model\ExecutionPlan;
 use Semitexa\Orm\Exception\ConstraintViolationException;
 
 #[FromTable(name: 'chat_users')]
@@ -207,6 +208,28 @@ final class SqliteIndexNamesTest extends TestCase
         self::assertSame([], $this->plan());
     }
 
+    /** Review of orm#172: the index was not dropped, being asked for by --allow-destructive alone, and to make it anew stopped all the rest. */
+    #[Test]
+    #[TestWith(['CREATE UNIQUE INDEX', '(group_id, user_id) WHERE group_id > 1'])]
+    #[TestWith(['CREATE INDEX', '(group_id)'])]
+    public function a_sync_that_may_drop_nothing_makes_the_rest_and_leaves_such_an_index(string $make, string $of): void
+    {
+        $this->sync();
+        $own = $this->indexOf('chat_members');
+        $this->database->execute("DROP INDEX {$own}");
+        $this->database->execute("{$make} {$own} ON chat_members {$of}");
+        $this->database->execute('DROP TABLE chat_banned');
+        $engine = new SyncEngine($this->database);
+
+        $engine->execute($this->executionPlan());
+        self::assertSame(['chat_banned'], $this->tablesWithAPairOnce());
+        self::assertSame($own, $this->indexOf('chat_members'));
+
+        $engine->execute($this->executionPlan(), allowDestructive: true);
+        self::assertSame(['chat_banned', 'chat_members'], $this->tablesWithAPairOnce());
+        self::assertSame([], $this->plan());
+    }
+
     #[Test]
     public function one_name_given_to_the_indexes_of_two_tables_is_said_before_the_sync(): void
     {
@@ -259,11 +282,17 @@ final class SqliteIndexNamesTest extends TestCase
      */
     private function plan(array $models = [ChatGroupModel::class, ChatUserModel::class]): array
     {
+        return $this->executionPlan($models)->getOperations();
+    }
+
+    /** @param list<class-string> $models */
+    private function executionPlan(array $models = [ChatGroupModel::class, ChatUserModel::class]): ExecutionPlan
+    {
         $collector = $this->collector('sqlite', $models);
         $schema = $collector->collect();
         self::assertSame([], $collector->getErrors());
 
-        return (new SyncEngine($this->database))->buildPlan((new SqliteSchemaComparator($this->database))->compare($schema))->getOperations();
+        return (new SyncEngine($this->database))->buildPlan((new SqliteSchemaComparator($this->database))->compare($schema));
     }
 
     /** @return list<string> the pivots that refuse the same pair a second time */
@@ -280,6 +309,9 @@ final class SqliteIndexNamesTest extends TestCase
                 self::assertStringContainsString('UNIQUE', $e->getMessage());
                 $refuse[] = $pivot;
             }
+        }
+        foreach (['chat_banned', 'chat_members', 'chat_users', 'chat_groups'] as $table) {
+            $this->database->execute("DELETE FROM {$table}");
         }
 
         return $refuse;

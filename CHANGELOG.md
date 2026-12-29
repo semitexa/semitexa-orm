@@ -12,6 +12,8 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   members and the banned users of a group. The name has the table and a check sum in it there now. A pivot made before keeps the
   index it has, on MySQL too. One index name on two tables, such as `#[Index(name:)]` written twice, is refused before anything is
   changed, and the message names both.
+- On SQLite `orm:sync` without `--allow-destructive` stopped with "index … already exists" when an index had to be made anew under its
+  own name. It leaves that index as it is and does the rest now, as on MySQL. An index with a `WHERE` or an expression is made anew too.
 
 ## 2026.12.29.1016 — 2026-12-29
 
