@@ -5,9 +5,15 @@ declare(strict_types=1);
 namespace Semitexa\Orm\Tests\Unit\Schema;
 
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Discovery\ClassDiscovery;
+use Semitexa\Orm\Adapter\DatabaseType;
+use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Application\Service\Schema\SchemaCollector;
+use Semitexa\Orm\Application\Service\Schema\SharedColumnLedger;
+use Semitexa\Orm\Domain\Model\ColumnDefinition;
 use Semitexa\Orm\Domain\Model\TableDefinition;
 use Semitexa\Orm\Tests\Fixture\Schema\NoteOfTwoModel;
 use Semitexa\Orm\Tests\Fixture\Schema\NoteOfTwoSliceModel;
@@ -15,6 +21,8 @@ use Semitexa\Orm\Tests\Fixture\Schema\NoteOfTwoTenantModel;
 use Semitexa\Orm\Tests\Fixture\Schema\OwnTenantColumnModel;
 use Semitexa\Orm\Tests\Fixture\Schema\SharedColumnBaseModel;
 use Semitexa\Orm\Tests\Fixture\Schema\SharedColumnSliceModel;
+use Semitexa\Orm\Tests\Fixture\Schema\ShelfBookModel;
+use Semitexa\Orm\Tests\Fixture\Schema\ShelfBookSliceModel;
 
 /**
  * tk-orm-two-models-of-one-table-disagree: of two models of one table the one whose file was found
@@ -58,11 +66,10 @@ final class SchemaCollectorSharedColumnTest extends TestCase
         self::assertSame(array_map(
             static fn (array $said): string => "Column '{$said[0]}' of table 'notes_of_two' is declared in two ways: {$said[1]} in {$one}, {$said[2]} in {$other}. The schema has it as {$one} does, the first by name; declare it the same in both.",
             [
-                ['id', 'primary key (manual)', 'primary key (auto)'],
+                ['id', 'primary key (not auto)', 'primary key (auto)'],
                 ['made_at', 'NULL', 'NOT NULL'],
                 ['title', 'varchar(32), NOT NULL', 'varchar(64), NULL'],
                 ['state', "default 'new'", 'no default'],
-                ['rank', 'default 0', "default '0'"],
                 ['tenant_id', 'NOT NULL', 'NULL'],
             ],
         ), $warnings);
@@ -76,6 +83,36 @@ final class SchemaCollectorSharedColumnTest extends TestCase
         self::assertTrue($tables['notes_of_two']->getColumn('tenant_id')?->nullable, 'as the first by name declares it');
         self::assertCount(2, $warnings);
         self::assertStringContainsString("Column 'tenant_id' of table 'notes_of_two' is declared in two ways: NULL in " . NoteOfTwoSliceModel::class . ', NOT NULL in ' . NoteOfTwoTenantModel::class, $warnings[1]);
+    }
+
+    #[Test]
+    public function a_column_that_only_one_model_calls_deprecated_is_named(): void
+    {
+        [$tables, $warnings] = self::collected([ShelfBookSliceModel::class, ShelfBookModel::class]);
+        [$one, $other] = [ShelfBookModel::class, ShelfBookSliceModel::class];
+
+        self::assertTrue($tables['shelf_books']->getColumn('pages')?->isDeprecated);
+        // Not the keys, which neither model has the database count, nor the default: 0 and '0' are one in a column of numbers.
+        self::assertSame(["Column 'pages' of table 'shelf_books' is declared in two ways: deprecated in {$one}, not deprecated in {$other}. The schema has it as {$one} does, the first by name; declare it the same in both."], $warnings);
+    }
+
+    /** @param list<string> $expected */
+    #[Test]
+    #[TestWith([MySqlType::Int, 0, '0', []])]
+    #[TestWith([MySqlType::Boolean, false, '0', []])]
+    #[TestWith([MySqlType::Varchar, 1, true, []])]
+    #[TestWith([SqliteType::Blob, false, 0, []])]
+    #[TestWith([MySqlType::Int, 0, '00', ["default '0'", "default '00'"]])]
+    #[TestWith([SqliteType::Blob, 0, '0', ['default 0', "default '0'"]])] // SQLite keeps a number and a text apart there
+    public function a_default_is_another_one_only_where_the_database_has_another(DatabaseType $type, mixed $one, mixed $other, array $expected): void
+    {
+        $warnings = [];
+        $ledger = new SharedColumnLedger();
+        foreach (['A' => $one, 'B' => $other] as $model => $default) {
+            $ledger->check('notes', new ColumnDefinition(name: 'rank', type: $type, phpType: 'mixed', nullable: false, default: $default), $model, $warnings);
+        }
+
+        self::assertSame($expected === [] ? [] : ["Column 'rank' of table 'notes' is declared in two ways: {$expected[0]} in A, {$expected[1]} in B. The schema has it as A does, the first by name; declare it the same in both."], $warnings);
     }
 
     /** A model with a tenant column of its own does not disagree with what its #[TenantScoped] would imply. */

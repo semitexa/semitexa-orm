@@ -16,6 +16,13 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   read-only, a full disk), the statements that were run are in the command's error output, with the directory. On MySQL a plan
   that stops half-way keeps the history of what was already done. `orm:sync --output=<file>` that cannot save the plan stops
   before it changes the database.
+- On SQLite a new table had two foreign keys on one column when both sides of a relation declare it (`#[BelongsTo]` and
+  `#[HasMany]`): `RESTRICT` of the side that says nothing won over `CASCADE` of the other, and every later `orm:sync` planned
+  the key once more. It has one. A table that has the two already keeps them until it is made anew.
+- `orm:sync` and `orm:status` name what two models of a table, or two sides of a relation, say of a foreign key in two ways
+  (`ON DELETE`, `ON UPDATE`, the table), a relation that has no key because another model has one of the same name, and a column
+  that only one of two models calls `#[Deprecated]`. Two defaults that are one to the database (`0` and `'0'` in a column of
+  numbers) are named no more, nor are two ways to give a key that the database does not count (`manual`, `uuid`).
 - `ResourceModelFactory` makes a model whose column is nullable and whose property is not (a time every new row has and an old one
   may lack). It gave the property null and died with a `TypeError`.
 

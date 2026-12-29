@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Application\Service\Schema;
 
-use Semitexa\Orm\Domain\Enum\ForeignKeyAction;
 use Semitexa\Orm\Domain\Model\ColumnDefinition;
-use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
 use Semitexa\Orm\Domain\Model\IndexDefinition;
 use Semitexa\Orm\Domain\Model\TableDefinition;
 use Semitexa\Core\Discovery\ClassDiscovery;
@@ -37,6 +35,7 @@ class SchemaCollector
     private array $warnings = [];
     private PivotKeyLedger $pivotKeys;
     private SharedColumnLedger $sharedColumns;
+    private RelationKeys $relationKeys;
 
     /**
      * @param string $driver The database driver ('mysql' or 'sqlite')
@@ -56,6 +55,7 @@ class SchemaCollector
         $this->warnings = [];
         $this->pivotKeys = new PivotKeyLedger();
         $this->sharedColumns = new SharedColumnLedger();
+        $this->relationKeys = new RelationKeys();
 
         // A name discovery returns but cannot load (a stale index) is reported.
         $classes = array_values(array_filter($discovered = $this->classDiscovery()->findClassesWithAttribute(FromTable::class), 'class_exists'));
@@ -88,7 +88,7 @@ class SchemaCollector
             }
         }
 
-        $this->resolveForeignKeys($tables);
+        $this->relationKeys->addTo($tables, $this->warnings);
 
         return $tables;
     }
@@ -326,6 +326,7 @@ class SchemaCollector
     private function processRelations(\ReflectionProperty $property, TableDefinition $table): void
     {
         $propName = $property->getName();
+        $before = $table->getRelations()[$propName] ?? null;
 
         foreach ($property->getAttributes(BelongsTo::class) as $attr) {
             /** @var BelongsTo $rel */
@@ -349,6 +350,12 @@ class SchemaCollector
             $rel = $attr->newInstance(); // ReflectionAttribute<ManyToMany>
             $this->pivotKeys->check($rel->pivotTable, $rel->foreignKey, $rel->relatedKey, $property->class . '::$' . $propName, $this->errors);
             $table->addRelation($propName, 'many_to_many', $rel->target, $rel->foreignKey, $rel->pivotTable, $rel->relatedKey, $rel->onDelete, $rel->onUpdate);
+        }
+
+        // Kept beside the table, which has only the last relation of a name, whichever model it is of.
+        $relation = $table->getRelations()[$propName] ?? null;
+        if ($relation !== null && $relation !== $before) {
+            $this->relationKeys->declared($relation, $table->name, $property->class . '::$' . $propName);
         }
     }
 
@@ -534,143 +541,6 @@ class SchemaCollector
                     name: 'uniq_' . $foreignKey . '_' . $relatedKey,
                 ));
                 $tables[$pivotTable] = $pivot;
-            }
-        }
-    }
-
-    /**
-     * Post-process step: build ForeignKeyDefinition objects for all relations
-     * that carry a FK column on the owning side.
-     *
-     * BelongsTo — FK lives on THIS table → generate FK from this table → target.
-     * HasMany    — FK lives on the CHILD table → generate FK from target table → this table.
-     * OneToOne   — FK lives on the CHILD/related table → same as HasMany.
-     * ManyToMany — FK lives on the pivot table → add FKs from pivot to parent and target.
-     *
-     * @param array<string, TableDefinition> $tables
-     */
-    private function resolveForeignKeys(array $tables): void
-    {
-        // Build a map: table name → PK column name (for reference resolution)
-        $pkMap = [];
-        foreach ($tables as $tableName => $table) {
-            $pk = $table->getPrimaryKey();
-            if ($pk !== null) {
-                $pkMap[$tableName] = $pk->name;
-            }
-        }
-
-        // Build a map: resource class name → table name
-        $classToTable = [];
-        foreach ($tables as $tableName => $table) {
-            foreach ($table->getRelations() as $relation) {
-                $targetClass = $relation->target;
-                if ($targetClass === '') {
-                    continue;
-                }
-                if (!isset($classToTable[$targetClass])) {
-                    try {
-                        /** @var class-string $targetClass */
-                        $ref = new \ReflectionClass($targetClass);
-                        $attrs = $ref->getAttributes(FromTable::class);
-                        if (!empty($attrs)) {
-                            /** @var \Semitexa\Orm\Attribute\FromTable $ft */
-                            $ft = $attrs[0]->newInstance();
-                            $classToTable[$targetClass] = $ft->name;
-                        }
-                    } catch (\ReflectionException) {
-                        // skip
-                    }
-                }
-            }
-        }
-
-        foreach ($tables as $tableName => $table) {
-            foreach ($table->getRelations() as $relation) {
-                $type        = $relation->type;
-                $targetClass = $relation->target;
-                $foreignKey  = $relation->foreignKey;
-                $onDelete    = $relation->onDelete;
-                $onUpdate    = $relation->onUpdate;
-
-                $targetTable = $classToTable[$targetClass] ?? null;
-                if ($targetTable === null) {
-                    continue;
-                }
-                if (!isset($tables[$targetTable]) && $type !== 'belongs_to') {
-                    continue;
-                }
-                if ($type === 'belongs_to' && !isset($tables[$targetTable])) {
-                    continue;
-                }
-
-                if ($type === 'belongs_to') {
-                    // FK is on THIS table — references the target's PK
-                    $referencedPk = $pkMap[$targetTable] ?? 'id';
-                    $fkCol = $table->getColumn($foreignKey);
-                    $nullable = $fkCol !== null && $fkCol->nullable;
-                    $resolvedOnDelete = $onDelete ?? ($nullable ? ForeignKeyAction::SetNull : ForeignKeyAction::Restrict);
-                    $resolvedOnUpdate = $onUpdate ?? ($nullable ? ForeignKeyAction::SetNull : ForeignKeyAction::Restrict);
-
-                    $table->addForeignKey(new ForeignKeyDefinition(
-                        table: $tableName,
-                        column: $foreignKey,
-                        referencedTable: $targetTable,
-                        referencedColumn: $referencedPk,
-                        onDelete: $resolvedOnDelete,
-                        onUpdate: $resolvedOnUpdate,
-                    ));
-                } elseif ($type === 'has_many' || $type === 'one_to_one') {
-                    // FK is on the TARGET table — references THIS table's PK
-                    $referencedPk = $pkMap[$tableName] ?? 'id';
-                    $targetTableDef = $tables[$targetTable] ?? null;
-                    if ($targetTableDef === null) {
-                        continue;
-                    }
-                    $fkCol = $targetTableDef->getColumn($foreignKey);
-                    $nullable = $fkCol !== null && $fkCol->nullable;
-                    $resolvedOnDelete = $onDelete ?? ($nullable ? ForeignKeyAction::SetNull : ForeignKeyAction::Restrict);
-                    $resolvedOnUpdate = $onUpdate ?? ($nullable ? ForeignKeyAction::SetNull : ForeignKeyAction::Restrict);
-
-                    $targetTableDef->addForeignKey(new ForeignKeyDefinition(
-                        table: $targetTable,
-                        column: $foreignKey,
-                        referencedTable: $tableName,
-                        referencedColumn: $referencedPk,
-                        onDelete: $resolvedOnDelete,
-                        onUpdate: $resolvedOnUpdate,
-                    ));
-                } elseif ($type === 'many_to_many') {
-                    // FK is on the pivot table: pivot.foreignKey -> this table, pivot.relatedKey -> target table
-                    $pivotTable = $relation->pivotTable;
-                    $relatedKey = $relation->relatedKey;
-                    if ($pivotTable === null || $relatedKey === null) {
-                        continue;
-                    }
-                    $pivotDef = $tables[$pivotTable] ?? null;
-                    if ($pivotDef === null) {
-                        continue;
-                    }
-                    $parentPk = $pkMap[$tableName] ?? 'id';
-                    $targetPk = $pkMap[$targetTable] ?? 'id';
-                    $restrict = ForeignKeyAction::Restrict;
-                    $pivotDef->addForeignKey(new ForeignKeyDefinition(
-                        table: $pivotTable,
-                        column: $foreignKey,
-                        referencedTable: $tableName,
-                        referencedColumn: $parentPk,
-                        onDelete: $onDelete ?? $restrict,
-                        onUpdate: $onUpdate ?? $restrict,
-                    ));
-                    $pivotDef->addForeignKey(new ForeignKeyDefinition(
-                        table: $pivotTable,
-                        column: $relatedKey,
-                        referencedTable: $targetTable,
-                        referencedColumn: $targetPk,
-                        onDelete: $onDelete ?? $restrict,
-                        onUpdate: $onUpdate ?? $restrict,
-                    ));
-                }
             }
         }
     }

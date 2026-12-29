@@ -1,0 +1,154 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Orm\Application\Service\Schema;
+
+use Semitexa\Orm\Attribute\FromTable;
+use Semitexa\Orm\Domain\Enum\ForeignKeyAction;
+use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
+use Semitexa\Orm\Domain\Model\RelationDefinition;
+use Semitexa\Orm\Domain\Model\TableDefinition;
+
+/**
+ * The foreign keys that the relations of the models give the schema, and what a relation asked of one and did not get.
+ *
+ * A column has one key, and each side of a relation declares it: Post::$author with ON DELETE CASCADE, Author::$posts
+ * with none said, which is RESTRICT. The last one had its way, and nobody was told
+ * (tk-orm-shared-column-ledger-misses-two-disagreements).
+ *
+ * @internal
+ */
+final class RelationKeys
+{
+    /** @var array<int, array{relation: RelationDefinition, table: string, by: string}> object id => a relation as declared */
+    private array $declared = [];
+
+    public function declared(RelationDefinition $relation, string $table, string $by): void
+    {
+        $this->declared[spl_object_id($relation)] = ['relation' => $relation, 'table' => $table, 'by' => $by];
+    }
+
+    /**
+     * @param array<string, TableDefinition> $tables
+     * @param array<string> $warnings
+     */
+    public function addTo(array $tables, array &$warnings): void
+    {
+        $targets = $this->targetTables();
+        $made = [];
+        foreach ($tables as $name => $table) {
+            foreach ($table->getRelations() as $relation) {
+                foreach (self::keysOf($relation, $name, $tables, $targets) as $key) {
+                    $tables[$key->table]->addForeignKey($key);
+                    $made[self::place($key)] = ['key' => $key, 'relation' => $relation];
+                }
+            }
+        }
+
+        foreach ($this->declared as ['relation' => $relation, 'table' => $table, 'by' => $by]) {
+            foreach (self::keysOf($relation, $table, $tables, $targets) as $key) {
+                $has = $made[self::place($key)] ?? null;
+                $warning = $has === null
+                    ? "Relation {$by} has no foreign key in the schema: another model of table '{$table}' has a relation of the same name over another column, and it is the one taken. Give one of the two another name."
+                    : $this->difference($relation, $key, $by, $has['relation'], $has['key']);
+                if ($warning !== null) {
+                    $warnings[] = $warning;
+                }
+            }
+        }
+    }
+
+    /** What the relation says of its key and the schema has otherwise. One that says nothing of an action has nothing to lose. */
+    private function difference(RelationDefinition $relation, ForeignKeyDefinition $key, string $by, RelationDefinition $taken, ForeignKeyDefinition $has): ?string
+    {
+        $says = array_filter([
+            'to' => "to '{$key->referencedTable}'",
+            'delete' => $relation->onDelete === null ? null : "ON DELETE {$key->onDelete->value}",
+            'update' => $relation->onUpdate === null ? null : "ON UPDATE {$key->onUpdate->value}",
+        ]);
+        $schema = ['to' => "to '{$has->referencedTable}'", 'delete' => "ON DELETE {$has->onDelete->value}", 'update' => "ON UPDATE {$has->onUpdate->value}"];
+        $differs = array_diff_assoc($says, $schema);
+        if ($differs === []) {
+            return null;
+        }
+        $said = array_intersect_key([
+            'to' => $schema['to'],
+            'delete' => $schema['delete'] . ($taken->onDelete === null ? ' by default' : ''),
+            'update' => $schema['update'] . ($taken->onUpdate === null ? ' by default' : ''),
+        ], $differs);
+        $last = $this->declared[spl_object_id($taken)]['by'] ?? 'another relation';
+
+        return sprintf(
+            "The foreign key '%s' of table '%s' is declared in two ways: %s in %s, %s in %s. The schema has it as %s does, the last one; declare it the same in both.",
+            $key->column,
+            $key->table,
+            implode(', ', $differs),
+            $by,
+            implode(', ', $said),
+            $last,
+            $last,
+        );
+    }
+
+    /** Neither part can hold a null byte; a column is the same one in any case. */
+    private static function place(ForeignKeyDefinition $key): string
+    {
+        return $key->table . "\0" . strtolower($key->column);
+    }
+
+    /** @return array<string, string> model => its table */
+    private function targetTables(): array
+    {
+        $tables = [];
+        foreach ($this->declared as ['relation' => $relation]) {
+            $class = $relation->target;
+            if (isset($tables[$class]) || !class_exists($class)) {
+                continue;
+            }
+            $attributes = (new \ReflectionClass($class))->getAttributes(FromTable::class);
+            if ($attributes !== []) {
+                $tables[$class] = $attributes[0]->newInstance()->name;
+            }
+        }
+
+        return $tables;
+    }
+
+    /**
+     * BelongsTo has its key on this table, HasMany and OneToOne on the related one, ManyToMany has two on the pivot.
+     *
+     * @param array<string, TableDefinition> $tables
+     * @param array<string, string> $targets
+     * @return list<ForeignKeyDefinition>
+     */
+    private static function keysOf(RelationDefinition $relation, string $table, array $tables, array $targets): array
+    {
+        $target = $targets[$relation->target] ?? null;
+        if ($target === null || !isset($tables[$target], $tables[$table])) {
+            return [];
+        }
+        if ($relation->type === 'many_to_many') {
+            return $relation->pivotTable === null || $relation->relatedKey === null || !isset($tables[$relation->pivotTable]) ? [] : [
+                self::key($relation, $tables[$relation->pivotTable], $relation->foreignKey, $tables[$table], ForeignKeyAction::Restrict),
+                self::key($relation, $tables[$relation->pivotTable], $relation->relatedKey, $tables[$target], ForeignKeyAction::Restrict),
+            ];
+        }
+        [$owner, $referenced] = $relation->type === 'belongs_to' ? [$tables[$table], $tables[$target]] : [$tables[$target], $tables[$table]];
+        $mayBeEmpty = $owner->getColumn($relation->foreignKey)?->nullable === true;
+
+        return [self::key($relation, $owner, $relation->foreignKey, $referenced, $mayBeEmpty ? ForeignKeyAction::SetNull : ForeignKeyAction::Restrict)];
+    }
+
+    private static function key(RelationDefinition $relation, TableDefinition $owner, string $column, TableDefinition $referenced, ForeignKeyAction $default): ForeignKeyDefinition
+    {
+        return new ForeignKeyDefinition(
+            table: $owner->name,
+            column: $column,
+            referencedTable: $referenced->name,
+            referencedColumn: $referenced->getPrimaryKey()->name ?? 'id',
+            onDelete: $relation->onDelete ?? $default,
+            onUpdate: $relation->onUpdate ?? $default,
+        );
+    }
+}

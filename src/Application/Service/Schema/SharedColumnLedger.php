@@ -25,7 +25,7 @@ final class SharedColumnLedger
 
     /**
      * Records the first definition of a column; adds a warning to $warnings when a later one says otherwise of what
-     * a database has of the column.
+     * a database has of the column, or of whether it is still used.
      *
      * @param array<string> $warnings
      */
@@ -57,20 +57,20 @@ final class SharedColumnLedger
     /** @return array<string, string> each part of the definition in the words of SQL */
     private static function said(ColumnDefinition $column): array
     {
-        $default = $column->default;
+        $default = is_bool($column->default) ? (int) $column->default : $column->default;
 
         return [
             'type' => $column->type->canonicalName($column->length, $column->precision, $column->scale),
             'null' => $column->nullable ? 'NULL' : 'NOT NULL',
             'default' => match (true) {
                 $default === null => 'no default',
-                is_bool($default) => 'default ' . (int) $default,
-                // SQLite keeps a number and a text apart in a BLOB column.
-                is_int($default), is_float($default) => "default {$default}",
-                is_string($default), $default instanceof \Stringable => "default '{$default}'",
+                // The type of the column makes one of 0 and '0', but for a BLOB of SQLite.
+                is_scalar($default), $default instanceof \Stringable => !is_string($default) && $column->type->canonicalName() === 'blob' ? "default {$default}" : "default '{$default}'",
                 default => 'a default of ' . get_debug_type($default),
             },
-            'key' => $column->isPrimaryKey ? "primary key ({$column->pkStrategy})" : 'no primary key',
+            // Who gives a key that the database does not count is nothing to the database.
+            'key' => $column->isPrimaryKey ? 'primary key (' . ($column->pkStrategy === 'auto' ? 'auto' : 'not auto') . ')' : 'no primary key',
+            'use' => $column->isDeprecated ? 'deprecated' : 'not deprecated',
         ];
     }
 }
