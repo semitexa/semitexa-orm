@@ -81,54 +81,31 @@ class SyncEngine
             }
         }
 
-        // 3. DROP FOREIGN KEYs (destructive): what one uses can be neither changed nor dropped, nor its name used again
-        foreach ($diff->getDropForeignKeys() as $entry) {
-            if ($this->isSqlite()) {
-                // SQLite: a FK constraint cannot be dropped without the table recreated.
-                $plan->leave("foreign key '{$entry['constraintName']}' of '{$entry['table']}', still in force");
-                continue;
-            }
-            $plan->addOperation(new DdlOperation(
-                sql: 'ALTER TABLE ' . SqlIdentifier::quote($entry['table'])
-                    . ' DROP FOREIGN KEY ' . SqlIdentifier::quote($entry['constraintName']),
-                type: DdlOperationType::DropForeignKey,
-                tableName: $entry['table'],
-                isDestructive: true,
-                description: "Drop FK constraint '{$entry['constraintName']}' from '{$entry['table']}'",
-            ));
-        }
+        // 3. DROP FOREIGN KEYs (destructive), and those that become another one (safe)
+        $keys = new ForeignKeyPlan($diff, $this->isSqlite());
+        $keys->beforeColumns($plan);
 
-        // 4. ALTER COLUMNs (may be safe or destructive)
+        // 4. ALTER COLUMNs (may be safe or destructive), each with its key that becomes another one
         foreach ($diff->getAlterColumns() as $tableName => $alterations) {
             foreach ($alterations as $alteration) {
                 $column = $alteration['column'];
                 $changes = $alteration['changes'];
-                $isDestructive = $this->isAlterDestructive($changes);
+                $isDestructive = $this->isAlterDestructive($changes) || $keys->holdsBack($tableName, $column->name, $changes);
+                [$withKey, $andKey] = $keys->withColumn($tableName, $column->name);
 
                 $plan->addOperation(new DdlOperation(
-                    sql: $this->generateAlterColumn($tableName, $column, $changes),
+                    sql: $this->generateAlterColumn($tableName, $column, $changes) . $withKey,
                     type: DdlOperationType::AlterColumn,
                     tableName: $tableName,
                     isDestructive: $isDestructive,
-                    description: "Alter column '{$column->name}' in '{$tableName}': " . implode(', ', $changes),
+                    description: "Alter column '{$column->name}' in '{$tableName}': " . implode(', ', $changes) . $andKey,
                     hasToHaveValue: $column->nullable ? null : $column->name,
                 ));
             }
         }
 
         // 5. ADD FOREIGN KEYs (safe — all tables already exist at this point)
-        foreach ($diff->getAddForeignKeys() as $fk) {
-            if (in_array($fk, $withColumns, true)) {
-                continue;
-            }
-            $plan->addOperation(new DdlOperation(
-                sql: $this->generateAddForeignKey($fk),
-                type: DdlOperationType::AddForeignKey,
-                tableName: $fk->table,
-                isDestructive: false,
-                description: "Add FK constraint '{$fk->constraintName()}' on '{$fk->table}'.{$fk->column} → '{$fk->referencedTable}'.{$fk->referencedColumn}",
-            ));
-        }
+        $keys->afterColumns($plan, made: $withColumns, isDestructive: $this->isAlterDestructive(...));
 
         // 6–7. INDEX changes: DROP + ADD
         //
@@ -609,29 +586,6 @@ class SyncEngine
 
         return 'ALTER TABLE ' . SqlIdentifier::quote($tableName)
             . " ADD {$type} " . SqlIdentifier::quote($name) . " ({$cols})";
-    }
-
-    private function generateAddForeignKey(ForeignKeyDefinition $fk): string
-    {
-        $q = $this->quoteChar();
-
-        if ($this->isSqlite()) {
-            // SQLite: FK constraints must be added during table creation.
-            // For existing tables, we need to recreate the table.
-            return "-- SQLITE_ADD_FK:{$fk->table}:{$fk->column}:{$fk->referencedTable}:{$fk->referencedColumn}";
-        }
-
-        $name = $fk->constraintName();
-        return sprintf(
-            'ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s(%s) ON DELETE %s ON UPDATE %s',
-            SqlIdentifier::quote($fk->table),
-            SqlIdentifier::quote($name),
-            SqlIdentifier::quote($fk->column),
-            SqlIdentifier::quote($fk->referencedTable),
-            SqlIdentifier::quote($fk->referencedColumn),
-            $fk->onDelete->value,
-            $fk->onUpdate->value,
-        );
     }
 
     /**

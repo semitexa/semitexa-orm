@@ -171,13 +171,12 @@ final class ForeignKeysOfOneNameTest extends TestCase
         $this->sync(self::BOTH);
         $before = $this->keys();
         $code = [TwinImage::class, TwinUserWithAnImage::class, TwinUserProfileGoesWithItsImage::class];
-        $apart = $before['twin_user_profile.image_id'] ?? 'none';
+        $done = $this->sync($code);
+        $after = $this->keys();
 
-        self::assertSame([
-            "Drop FK constraint '{$apart}' from 'twin_user_profile'",
-            "Add FK constraint '{$apart}' on 'twin_user_profile'.image_id → 'twin_image'.id",
-        ], $this->sync($code, allowDestructive: true));
-        self::assertSame($before, $this->keys());
+        self::assertSame(["Replace FK constraint '{$before['twin_user_profile.image_id']}' on 'twin_user_profile'.image_id with '{$after['twin_user_profile.image_id']}': ON DELETE: SET NULL → CASCADE"], $done);
+        self::assertSame(['twin_user.profile_image_id'], array_keys(array_intersect_assoc($before, $after)), 'the other one keeps its name');
+        self::assertCount(2, $after);
         self::assertSame([], $this->sync($code, allowDestructive: true));
     }
 

@@ -10,6 +10,7 @@ use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Adapter\SqliteType;
 use Semitexa\Orm\Application\Console\Command\OrmDiffCommand;
 use Semitexa\Orm\Application\Console\Command\OrmStatusCommand;
 use Semitexa\Orm\Application\Console\Command\OrmSyncCommand;
@@ -23,12 +24,14 @@ use Semitexa\Orm\Attribute\Index;
 use Semitexa\Orm\Attribute\PrimaryKey;
 use Semitexa\Orm\Domain\Contract\SchemaComparatorInterface;
 use Semitexa\Orm\Domain\Enum\DdlOperationType;
+use Semitexa\Orm\Domain\Enum\ForeignKeyAction;
 use Semitexa\Orm\Domain\Model\ColumnDefinition;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\Domain\Model\DbColumnState;
 use Semitexa\Orm\Domain\Model\DbTableState;
 use Semitexa\Orm\Domain\Model\DdlOperation;
 use Semitexa\Orm\Domain\Model\ExecutionPlan;
+use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
 use Semitexa\Orm\OrmManager;
 use Symfony\Component\Console\Command\Command;
@@ -221,6 +224,27 @@ final class SqliteKeepsWhatTheCodeDroppedTest extends TestCase
         self::assertSame("No changes needed.\n" . self::LEFT . "foreign key 'fk_order_notes_order_id' of 'order_notes', still in force", $plan->getSummary());
     }
 
+    /** Neither of the two can be done there, so the sync does nothing and says why. */
+    #[Test]
+    public function a_foreign_key_that_would_be_another_one_stays_and_refuses_the_plan(): void
+    {
+        $diff = new SchemaDiff();
+        $diff->addReplacedForeignKey('fk_order_notes_order_id', new ForeignKeyDefinition('order_notes', 'order_id', 'orders', 'id', ForeignKeyAction::Cascade, ForeignKeyAction::Restrict, 'fk_apart'), ['ON DELETE: RESTRICT → CASCADE'], ['orders', 'id']);
+        // held back by itself, which must not take the refusal of the key along
+        $diff->addAlterColumn('order_notes', new ColumnDefinition(name: 'order_id', type: SqliteType::Text, phpType: 'string'), ['type: INTEGER → TEXT']);
+
+        $plan = (new SyncEngine(new SingleConnectionAdapter(new \PDO('sqlite::memory:'), '3.54.1')))->buildPlan($diff);
+
+        self::assertSame(["Add FK constraint 'fk_order_notes_order_id' on 'order_notes'.order_id → 'orders'.id"], array_map(static fn (DdlOperation $refused): string => $refused->description, $plan->getRefusedOperations()));
+        self::assertStringContainsString(self::LEFT . "foreign key 'fk_order_notes_order_id' of 'order_notes', still in force", $plan->getSummary());
+        // verify:accept-test-change the whole line of the operation says more than that a word is not in it
+        self::assertSame(
+            ["Alter column 'order_id' in 'order_notes': type: INTEGER → TEXT"],
+            array_values(array_map(static fn (DdlOperation $held): string => $held->description, array_filter($plan->getOperations(), static fn (DdlOperation $operation): bool => $operation->isDestructive))),
+            'the column waits by itself, and says nothing of the key',
+        );
+    }
+
     /** Found out half way, it would leave what was done before to a caller who holds the transaction. */
     #[Test]
     public function what_sqlite_cannot_do_is_refused_before_anything_is_done(): void
@@ -381,6 +405,7 @@ final class SqliteKeepsWhatTheCodeDroppedTest extends TestCase
         $diff = new SchemaDiff();
         $diff->addDropColumn('kept_orders', 'phone', '', new DbColumnState('phone', 'varchar', 'varchar(32)', true, null, false, false, 32, null, null));
         $diff->addDropForeignKey('kept_orders', 'fk_kept_orders_city');
+        $diff->addReplacedForeignKey('fk_kept_orders_client', new ForeignKeyDefinition('kept_orders', 'client_id', 'clients', 'id', ForeignKeyAction::Cascade, ForeignKeyAction::Restrict), ['ON DELETE: RESTRICT → CASCADE', 'to: users.id → clients.id'], ['users', 'id']);
         $diff->addDropTable(new DbTableState('kept_items'));
         $comparator = $this->createStub(SchemaComparatorInterface::class);
         $comparator->method('compare')->willReturn($diff);
@@ -393,6 +418,7 @@ final class SqliteKeepsWhatTheCodeDroppedTest extends TestCase
         $said = $this->with($orm, new OrmDiffCommand())->getDisplay();
 
         self::assertSame($lines, array_values(array_filter(array_map(trim(...), explode("\n", $said)), static fn (string $line): bool => str_starts_with($line, '- '))));
+        self::assertStringContainsString('~ FK `fk_kept_orders_client` (kept_orders.client_id) ON DELETE: RESTRICT → CASCADE, to: users.id → clients.id' . ($isSqlite ? ' (stays as it is' : "\n"), $said);
     }
 
     /**

@@ -89,6 +89,10 @@ class OrmDiffCommand extends BaseCommand
                 $io->text("    <fg=green>+ ADD FK</> `{$fk->constraintName()}` ({$fk->table}.{$fk->column} → {$fk->referencedTable}.{$fk->referencedColumn}) ON DELETE {$fk->onDelete->value}");
             }
 
+            foreach ($diff->getReplacedForeignKeys() as ['constraintName' => $old, 'by' => $new, 'changes' => $changes]) {
+                $io->text("    <fg=yellow>~ FK</> `{$old}` ({$new->table}.{$new->column}) " . implode(', ', $changes) . ($stays ? ' (stays as it is: SQLite changes no key of a table that is there)' : ''));
+            }
+
             foreach ($diff->getDropForeignKeys() as $entry) {
                 $io->text($stays
                     ? "    <fg=red>- FK</> `{$entry['constraintName']}` of `{$entry['table']}` (not in the code any more, stays in the database)"
