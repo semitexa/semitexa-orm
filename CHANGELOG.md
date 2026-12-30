@@ -5,6 +5,14 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Added
+- `SqlDialect::textLike()` and `textOrder()`: what raw SQL searches and sorts a text column by to get the same answers on MySQL and SQLite, for example `'ORDER BY ' . DialectResolver::for($adapter)->textOrder('name')`. A dialect of your own has to have both.
+
+### Fixed
+- On SQLite a search did not find a word written in another case unless it was in Latin letters: `музей` missed `Музей`. An order by text put Є, І, Ї and Ґ outside the alphabet. `whereLike()`, `whereNotLike()`, `whereAnyLike()` and `orderBy()` answer there as on MySQL now, on databases that exist too; so a search for `г` also finds `ґ`, and `e` finds `é`. An update and a delete with `whereLike()` change those rows as well. A pattern of your own with `\%` or `\_` is still understood by MySQL alone: `LikePattern` escapes for both. The database file stays as it is, and `LIKE` in raw SQL is SQLite's own. **Check** long lists on SQLite sorted by a text column: the index no longer gives their order, so a page of 5,000 rows takes about 30 ms and of 50,000 rows about 230 ms. `=`, `whereIn()`, unique indexes and groups still tell the case apart on SQLite.
+
 ## 2026.12.30.0435 — 2026-12-30
 
 ### Fixed

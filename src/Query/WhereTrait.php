@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Query;
 
+use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\DialectResolver;
+
 /**
  * Shared WHERE-building logic for query builders that support filtering.
  *
@@ -11,6 +14,7 @@ namespace Semitexa\Orm\Query;
  *   /** @var list<WhereCondition> *\/ private array $wheres = [];
  *   private array $params = [];
  *   private int $paramCounter = 0;
+ *   private readonly DatabaseAdapterInterface $adapter;
  */
 trait WhereTrait
 {
@@ -209,9 +213,10 @@ trait WhereTrait
             return '';
         }
 
+        $dialect = DialectResolver::for($this->adapter);
         $parts = [];
         foreach ($this->wheres as $i => $where) {
-            $parts[] = ($i === 0 ? '' : " {$where->connector} ") . $where->render();
+            $parts[] = ($i === 0 ? '' : " {$where->connector} ") . $where->render($dialect);
         }
 
         return ' WHERE ' . implode('', $parts);

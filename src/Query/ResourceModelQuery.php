@@ -6,6 +6,7 @@ namespace Semitexa\Orm\Query;
 
 use Semitexa\Core\Support\Row;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\DialectResolver;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Application\Service\Hydration\ResourceModelHydrator;
 use Semitexa\Orm\Application\Service\Hydration\ResourceModelRelationLoader;
@@ -379,7 +380,7 @@ final class ResourceModelQuery
         }
         [$whereSql, $params] = $this->buildWhereAndParams();
 
-        return new ResourceModelAggregate($this->adapter, $this->resourceModelClass, $this->metadata()->tableName, $whereSql, $params);
+        return new ResourceModelAggregate($this->adapter, $this->resourceModelClass, $this->metadata()->tableName, $whereSql, $params, $this->columns());
     }
 
     /**
@@ -652,10 +653,11 @@ final class ResourceModelQuery
         $sql = sprintf(
             // Secondary sort on the group value: equal counts would otherwise
             // come back in a driver-dependent order.
-            'SELECT %1$s AS __g, COUNT(*) AS __c FROM %2$s%3$s GROUP BY %1$s ORDER BY __c DESC, %1$s ASC',
+            'SELECT %1$s AS __g, COUNT(*) AS __c FROM %2$s%3$s GROUP BY %1$s ORDER BY __c DESC, %4$s',
             SqlIdentifier::quote($group->columnName),
             SqlIdentifier::quote($metadata->tableName),
             $whereSql,
+            $this->columns()->groupsSortedBy($group),
         );
 
         $out = [];
@@ -877,6 +879,12 @@ final class ResourceModelQuery
         ];
     }
 
+    /** @internal How this query writes its columns: a cursor compares what the order is by. */
+    public function columns(): ColumnSql
+    {
+        return new ColumnSql(DialectResolver::for($this->adapter), $this->metadata());
+    }
+
     // ------------------------------------------------------------------
     // SQL assembly
     // ------------------------------------------------------------------
@@ -890,10 +898,11 @@ final class ResourceModelQuery
         if ($this->orderBys !== []) {
             $parts = [];
             foreach ($this->orderBys as $orderBy) {
-                $quoted = SqlIdentifier::quote($orderBy['column']->columnName);
                 $parts[] = sprintf(
                     '%s %s',
-                    isset($orderBy['places']) ? ValueRankOrdering::sql($quoted, $orderBy['places']) : $quoted,
+                    isset($orderBy['places'])
+                        ? ValueRankOrdering::sql(SqlIdentifier::quote($orderBy['column']->columnName), $orderBy['places'])
+                        : $this->columns()->sortedBy($orderBy['column']),
                     $orderBy['direction']->value,
                 );
             }
@@ -964,7 +973,7 @@ final class ResourceModelQuery
         }
 
         foreach ($this->wheres as $where) {
-            [$fragment, $wParams] = $this->renderWhere($where);
+            [$fragment, $wParams] = $this->columns()->condition($where);
             $userConditions[] = [
                 'connector' => $where['connector'],
                 'sql' => $fragment,
@@ -1010,78 +1019,6 @@ final class ResourceModelQuery
         }
 
         return [$sql, $params];
-    }
-
-    /**
-     * @param WhereClause $where
-     * @return array{0: string, 1: array<string, mixed>}
-     */
-    private function renderWhere(array $where): array
-    {
-        return match ($where['kind']) {
-            'comparison' => [
-                sprintf(
-                    '%s %s :%s%s',
-                    SqlIdentifier::quote($where['column']->columnName),
-                    $where['operator']->value,
-                    $where['param'],
-                    isset($where['escape']) ? " ESCAPE '" . LikePattern::ESCAPE . "'" : '',
-                ),
-                [$where['param'] => $where['value']],
-            ],
-            'null' => [
-                sprintf(
-                    '%s IS %sNULL',
-                    SqlIdentifier::quote($where['column']->columnName),
-                    $where['negated'] ? 'NOT ' : '',
-                ),
-                [],
-            ],
-            // `x IN ()` is invalid SQL: an empty list renders as a
-            // guaranteed-false (IN) or guaranteed-true (NOT IN) predicate, and
-            // stays an 'in' so a write can tell it from a stated whereRaw().
-            'in' => $where['params'] === [] ? [$where['negated'] ? '1 = 1' : '1 = 0', []] : [
-                sprintf(
-                    '%s %s (%s)',
-                    SqlIdentifier::quote($where['column']->columnName),
-                    $where['negated'] ? 'NOT IN' : 'IN',
-                    implode(', ', array_map(static fn (string $name): string => ':' . $name, $where['params'])),
-                ),
-                array_combine($where['params'], $where['values']),
-            ],
-            'between' => [
-                sprintf(
-                    '%s BETWEEN :%s AND :%s',
-                    SqlIdentifier::quote($where['column']->columnName),
-                    $where['fromParam'],
-                    $where['toParam'],
-                ),
-                [
-                    $where['fromParam'] => $where['from'],
-                    $where['toParam'] => $where['to'],
-                ],
-            ],
-            'raw' => [
-                '(' . $where['sql'] . ')',
-                $where['params'],
-            ],
-            'group' => (function () use ($where): array {
-                $fragments = [];
-                $params = [];
-                foreach ($where['members'] as $member) {
-                    $fragments[] = sprintf(
-                        '%s %s :%s%s',
-                        SqlIdentifier::quote($member['column']->columnName),
-                        $where['operator']->value,
-                        $member['param'],
-                        isset($where['escape']) ? " ESCAPE '" . LikePattern::ESCAPE . "'" : '',
-                    );
-                    $params[$member['param']] = $member['value'];
-                }
-
-                return ['(' . implode(' OR ', $fragments) . ')', $params];
-            })(),
-        };
     }
 
     // ------------------------------------------------------------------

@@ -73,6 +73,16 @@ final class SqliteDialect implements SqlDialect
         return false;
     }
 
+    public function textOrder(string $expression): string
+    {
+        return SqliteText::ordered($expression);
+    }
+
+    public function textLike(string $column, string $pattern, string $escape = '', bool $negated = false): string
+    {
+        return ($negated ? 'NOT ' : '') . SqliteText::liked($column, $pattern, $escape);
+    }
+
     public function namesIndexesPerTable(): bool
     {
         return false;

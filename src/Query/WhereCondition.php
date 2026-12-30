@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Orm\Query;
 
+use Semitexa\Orm\Adapter\SqlDialect;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 
 /**
@@ -65,7 +66,7 @@ final readonly class WhereCondition
         return $this->kind === 'in' && $this->operator === 'NOT IN' && $this->placeholders === [];
     }
 
-    public function render(): string
+    public function render(SqlDialect $dialect): string
     {
         if ($this->kind === 'raw') {
             return '(' . $this->sql . ')';
@@ -73,6 +74,11 @@ final readonly class WhereCondition
         // A qualified column (alias.column) for relation filters, quoted by
         // SqlIdentifier like every builder (VULN-004).
         $col = SqlIdentifier::quoteQualified($this->column);
+
+        $operator = strtoupper($this->operator);
+        if ($this->kind === 'compare' && ($operator === 'LIKE' || $operator === 'NOT LIKE')) {
+            return $dialect->textLike($col, ":{$this->param}", negated: $operator === 'NOT LIKE');
+        }
 
         return match ($this->kind) {
             'null' => "{$col} {$this->operator}",

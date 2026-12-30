@@ -121,6 +121,16 @@ final class OrderByValuesAndAggregateTest extends TestCase
         self::assertSame(['called', 'contacted', 'new', 'won', null], $this->query()->aggregate()->distinctValues(self::col('status')));
     }
 
+    /** Review, orm#174: inside a function SQLite reads an alias as the column of that name, when the table has one. */
+    #[Test]
+    public function distinct_values_are_in_their_own_order_beside_a_column_named_as_the_alias(): void
+    {
+        $this->orm->getAdapter()->execute('ALTER TABLE ranked_leads ADD COLUMN __v TEXT');
+        $this->orm->getAdapter()->execute("UPDATE ranked_leads SET __v = CASE status WHEN 'called' THEN 'z' WHEN 'won' THEN 'a' ELSE 'm' END");
+
+        self::assertSame(['called', 'contacted', 'new', 'won', null], $this->query()->aggregate()->distinctValues(self::col('status')));
+    }
+
     #[Test]
     public function an_aggregate_reads_the_where_but_not_the_order_or_the_limit(): void
     {

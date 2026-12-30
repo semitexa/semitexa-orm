@@ -78,6 +78,22 @@ final class MysqlDialect implements SqlDialect
         return true;
     }
 
+    public function textOrder(string $expression): string
+    {
+        return $expression;
+    }
+
+    public function textLike(string $column, string $pattern, string $escape = '', bool $negated = false): string
+    {
+        return $column . ($negated ? ' NOT LIKE ' : ' LIKE ') . $pattern . match (true) {
+            $escape === '' => '',
+            // As an expression: under NO_BACKSLASH_ESCAPES the literal '\\' is two characters, and none escapes by itself.
+            $escape === '\\' => ' ESCAPE CHAR(92 USING utf8mb4)',
+            preg_match('/\A[!-&(-~]\z/', $escape) === 1 => " ESCAPE '{$escape}'",
+            default => throw new \InvalidArgumentException('The escape character of a LIKE is one printable ASCII character and no quote.'),
+        };
+    }
+
     public function namesIndexesPerTable(): bool
     {
         return true;
