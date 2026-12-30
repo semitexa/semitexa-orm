@@ -31,6 +31,13 @@ use Semitexa\Orm\Exception\MissingMapperException;
  * neither. Every lookup here takes both halves, and every caller has both —
  * `mapToDomain()` is given the resource INSTANCE and the domain class,
  * `mapToSourceModel()` the domain instance and the resource class.
+ *
+ * ## Built from names
+ *
+ * A worker builds this at its start, for every mapper of every installed package, and most of
+ * their models are never used on a given site. A model the class map knows is therefore not loaded
+ * here: with sealed code nothing else loads it, and the models of every package are 1.3 MB of each
+ * worker. {@see mapperFor()} looks at the class itself when the pair is first mapped.
  */
 final class MapperRegistry
 {
@@ -50,13 +57,16 @@ final class MapperRegistry
      */
     public function build(?array $mapperClasses = null, ?array $domainModelClasses = null): void
     {
-        $mapperClasses ??= $this->classDiscovery()->findClassesWithAttribute(AsMapper::class);
+        $discovery = $this->classDiscovery();
+        $mapperClasses ??= $discovery->findClassesWithAttribute(AsMapper::class);
         /** @var list<class-string> $mapperClasses */
 
+        // One whose file was read and did not load is asked for again below, and says why.
+        $known = array_diff_key($discovery->getClassMap(), $discovery->unloadableClasses());
         $definitionsByPair = [];
 
         foreach ($mapperClasses as $mapperClass) {
-            $definition = $this->extractMapperDefinition($mapperClass);
+            $definition = $this->extractMapperDefinition($mapperClass, $known);
             $key = $definition->key();
 
             if (isset($definitionsByPair[$key])) {
@@ -107,6 +117,7 @@ final class MapperRegistry
         $definition = $this->definitionFor($resourceModelClass, $domainModelClass);
 
         if (!isset($this->instancesByMapperClass[$definition->mapperClass])) {
+            self::requireModels($definition);
             /** @var ResourceModelMapperInterface $mapper */
             $mapper = new ($definition->mapperClass)();
             $this->instancesByMapperClass[$definition->mapperClass] = $mapper;
@@ -137,8 +148,9 @@ final class MapperRegistry
 
     /**
      * @param class-string $mapperClass
+     * @param array<class-string, string> $known the class map: what is in it is there, and need not be loaded to see that
      */
-    private function extractMapperDefinition(string $mapperClass): MapperDefinition
+    private function extractMapperDefinition(string $mapperClass, array $known): MapperDefinition
     {
         $ref = new \ReflectionClass($mapperClass);
         $attrs = $ref->getAttributes(AsMapper::class);
@@ -181,27 +193,31 @@ final class MapperRegistry
         /** @var class-string $domainModelClass */
         $domainModelClass = $asMapper->domainModel;
 
-        if (!class_exists($resourceModelClass)) {
-            throw new InvalidMapperDeclarationException(sprintf(
-                'Mapper %s declares missing resource model %s.',
-                $mapperClass,
-                $resourceModelClass,
-            ));
-        }
-
-        if (!class_exists($domainModelClass)) {
-            throw new InvalidMapperDeclarationException(sprintf(
-                'Mapper %s declares missing domain model %s.',
-                $mapperClass,
-                $domainModelClass,
-            ));
-        }
-
-        return new MapperDefinition(
+        $definition = new MapperDefinition(
             mapperClass: $mapperClass,
             resourceModelClass: $resourceModelClass,
             domainModelClass: $domainModelClass,
         );
+        if (!isset($known[$resourceModelClass], $known[$domainModelClass])) {
+            self::requireModels($definition);
+        }
+
+        return $definition;
+    }
+
+    /** @throws InvalidMapperDeclarationException when a model the mapper names is no class */
+    private static function requireModels(MapperDefinition $definition): void
+    {
+        foreach (['resource model' => $definition->resourceModelClass, 'domain model' => $definition->domainModelClass] as $what => $class) {
+            if (!class_exists($class)) {
+                throw new InvalidMapperDeclarationException(sprintf(
+                    'Mapper %s declares missing %s %s.',
+                    $definition->mapperClass,
+                    $what,
+                    $class,
+                ));
+            }
+        }
     }
 
     private function classDiscovery(): ClassDiscovery
