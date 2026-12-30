@@ -10,6 +10,9 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 ### Added
 - `SqlDialect::textLike()` and `textOrder()`: what raw SQL searches and sorts a text column by to get the same answers on MySQL and SQLite, for example `'ORDER BY ' . DialectResolver::for($adapter)->textOrder('name')`. A dialect of your own has to have both.
 
+### Changed
+- With sealed code (`SEMITEXA_SEALED_CODE=1`) a worker does not load the resource and domain models of every installed package at its start any more, only the ones it maps: 1.3 MB less for each worker with every package installed. A mapper that names a class nobody has is refused at the start as before; one whose class is an interface, at its first use.
+
 ### Fixed
 - On SQLite a queued message whose last attempt ran past its lease and then failed kept "Its lease ran out" for its reason. The dead letter says the error itself now, as on MySQL.
 - An error that came after the message had been retried and had failed again replaced the newer reason in the dead letter (on MySQL). The newer one stays now.
