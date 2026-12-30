@@ -33,28 +33,28 @@ use Semitexa\Orm\Domain\Model\TableDefinition;
 abstract class AbstractSchemaComparator implements SchemaComparatorInterface
 {
     /**
-     * Index names the live schema needs kept because a foreign key depends on
-     * them, keyed "table.index".
+     * Indexes a foreign key of the live schema depends on, keyed "table.index".
      *
-     * Declared here, not on the subclasses, because {@see compareIndexes()}
-     * reads it — and a `private` copy on each subclass would be invisible from
-     * this class. PHP does not complain about that: `isset()` on a parent's view
-     * of a child's private property is simply FALSE, so the guard below would
-     * quietly stop protecting anything and the first migration to drop an
-     * FK-backing index would fail with MySQL error 1553. Each subclass fills it
-     * during compare() from its own readFkIndexNames().
+     * This list and the next are declared here, not on the subclasses, because
+     * {@see compareIndexes()} reads them — and a `private` copy on each subclass
+     * would be invisible from this class. PHP does not complain about that:
+     * `isset()` on a parent's view of a child's private property is simply
+     * FALSE, so the guards below would quietly stop protecting anything and the
+     * first migration to drop an FK-backing index would fail with MySQL error
+     * 1553. Each subclass fills them during compare().
      *
      * @var array<string, bool>
      */
     protected array $fkIndexNames = [];
 
     /**
-     * Of these, the ones under no key but one that this sync drops: with that key they go. Before its drop the index is
-     * still in use, so nothing that may run without --allow-destructive goes by this list.
+     * "table.index" of those a key rests on when this sync is done: they stay. One under a key that goes is not here, and
+     * one under a key to come is. Until the sync is done the others may still be in use, so nothing that may run without
+     * --allow-destructive goes by this list.
      *
      * @var array<string, bool>
      */
-    protected array $indexesOfGoingKeys = [];
+    protected array $indexesThatStay = [];
 
     /**
      * "table.column" of every column a foreign key in the database points at.
@@ -191,16 +191,14 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
 
     private function mayGo(string $tableName, DbIndexState $index): bool
     {
-        $at = $tableName . '.' . $index->name;
-
-        return !isset($this->fkIndexNames[$at]) || isset($this->indexesOfGoingKeys[$at]);
+        return !isset($this->indexesThatStay[$tableName . '.' . $index->name]);
     }
 
     private function drop(SchemaDiff $diff, string $tableName, DbIndexState $index): void
     {
         $diff->addDropIndex($tableName, $index->name);
-        // MySQL makes no unique one for a key.
-        if (!$index->unique && isset($this->indexesOfGoingKeys[$tableName . '.' . $index->name])) {
+        // MySQL makes no unique one for a key. One that another table points at may need the added one to be there first.
+        if ($this->refusesToDropTheIndexOfAKey() && !$index->unique && !$this->anyReferenced($tableName, $index->columns)) {
             $diff->markIndexMadeForAKey($tableName, $index->name);
         }
     }

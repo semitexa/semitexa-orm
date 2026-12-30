@@ -17,6 +17,9 @@ use Semitexa\Orm\Adapter\MySqlType;
 
 class SchemaComparator extends AbstractSchemaComparator
 {
+    /** @var array<string, array{table: string, columns: list<string>}> by its name, what a key of a table this sync leaves alone points at */
+    private array $parentKeysOfOthers = [];
+
     /** @param string[] $ignoreTables Table names to exclude from DROP detection */
     public function __construct(
         private readonly DatabaseAdapterInterface $adapter,
@@ -40,10 +43,10 @@ class SchemaComparator extends AbstractSchemaComparator
         // named after the constraint.
         $this->fkIndexNames = $this->readFkIndexNames();
 
-        $this->referencedColumns = [];
+        $this->referencedColumns = $this->parentKeysOfOthers = [];
         $dbFks = $this->readDbForeignKeys();
 
-        $this->indexesOfGoingKeys = $this->readIndexesOfGoingKeys($codeSchema, $dbSchema);
+        $this->indexesThatStay = $this->readIndexesThatStay($codeSchema, $dbSchema);
 
         // Tables in code but not in DB → CREATE
         foreach ($codeSchema as $tableName => $tableDefinition) {
@@ -78,33 +81,73 @@ class SchemaComparator extends AbstractSchemaComparator
     }
 
     /**
-     * Those of {@see $fkIndexNames} that no key needs once this sync has dropped the ones the code no longer has: no key of
-     * the code, there already or to come, and none that points at them from another table.
+     * The indexes a key rests on when this sync has dropped the keys the code no longer has, and has made those to come.
+     *
+     * On the side of the key that is every index led by its column. On the side it points at only a key of a table the
+     * sync is told to leave counts, since the code points at primary keys alone: MySQL wants a unique index of exactly
+     * its columns there, and lets one go when another is left (measured on 8.4).
      *
      * @param array<string, TableDefinition> $codeSchema
      * @param array<string, DbTableState> $dbSchema
      * @return array<string, true>
      */
-    private function readIndexesOfGoingKeys(array $codeSchema, array $dbSchema): array
+    private function readIndexesThatStay(array $codeSchema, array $dbSchema): array
     {
-        $needed = [];
+        $stay = [];
         foreach ($codeSchema as $table) {
             foreach ($table->getForeignKeys() as $key) {
-                $needed[$key->table][strtolower($key->column)] = true;
-            }
-        }
-
-        $going = [];
-        foreach ($dbSchema as $tableName => $table) {
-            foreach ($table->getIndexes() as $index) {
-                $at = $tableName . '.' . $index->name;
-                if (isset($this->fkIndexNames[$at]) && !isset($needed[$tableName][strtolower($index->columns[0] ?? '')]) && !$this->anyReferenced($tableName, $index->columns)) {
-                    $going[$at] = true;
+                foreach (self::ledBy([$key->column], isset($dbSchema[$key->table]) ? $dbSchema[$key->table]->getIndexes() : []) as $index) {
+                    $stay[$key->table . '.' . $index->name] = true;
                 }
             }
         }
 
-        return $going;
+        foreach ($this->parentKeysOfOthers as ['table' => $tableName, 'columns' => $columns]) {
+            if (!isset($codeSchema[$tableName], $dbSchema[$tableName])) {
+                continue;
+            }
+            $declared = [];
+            foreach ($codeSchema[$tableName]->getIndexes() as $index) {
+                if ($index->unique && self::same($index->columns, $columns)) {
+                    continue 2;
+                }
+                $declared[strtolower($index->nameIn($tableName))] = true;
+            }
+            if (self::same([$codeSchema[$tableName]->getPrimaryKey()->name ?? ''], $columns)) {
+                continue;
+            }
+            $led = array_filter(self::ledBy($columns, $dbSchema[$tableName]->getIndexes()), static fn (DbIndexState $index): bool => !isset($declared[strtolower($index->name)]));
+            $parent = array_find($led, static fn (DbIndexState $index): bool => $index->unique && self::same($index->columns, $columns));
+            // None is one a server not so strict took (restrict_fk_on_non_standard_key): which one is not said, so all.
+            foreach ($parent === null ? $led : [$parent] as $index) {
+                $stay[$tableName . '.' . $index->name] = true;
+            }
+        }
+
+        return $stay;
+    }
+
+    /**
+     * @param list<string> $columns
+     * @param DbIndexState[] $indexes
+     * @return DbIndexState[]
+     */
+    private static function ledBy(array $columns, array $indexes): array
+    {
+        return array_filter($indexes, static fn (DbIndexState $index): bool => self::same(array_slice($index->columns, 0, count($columns)), $columns));
+    }
+
+    /**
+     * The same columns in the same order: a database knows one by its name in any case.
+     *
+     * @param string[] $some
+     * @param string[] $others
+     */
+    private static function same(array $some, array $others): bool
+    {
+        $name = static fn (string $column): string => strtolower($column);
+
+        return array_map($name, array_values($some)) === array_map($name, array_values($others));
     }
 
     /**
@@ -321,7 +364,8 @@ class SchemaComparator extends AbstractSchemaComparator
                ON rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
               AND rc.CONSTRAINT_SCHEMA = kcu.TABLE_SCHEMA
              WHERE kcu.TABLE_SCHEMA = :db
-               AND kcu.REFERENCED_TABLE_NAME IS NOT NULL',
+               AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+             ORDER BY kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION',
             ['db' => $this->database],
         );
 
@@ -330,6 +374,11 @@ class SchemaComparator extends AbstractSchemaComparator
             // Every row, before the map below keeps one per constraint: a
             // composite key's other columns are parent keys too.
             $this->noteReferenced(self::text($row, 'REFERENCED_TABLE_NAME'), self::text($row, 'REFERENCED_COLUMN_NAME'));
+            if (in_array(self::text($row, 'TABLE_NAME'), $this->ignoreTables, true)) {
+                $name = self::text($row, 'CONSTRAINT_NAME');
+                $this->parentKeysOfOthers[$name] ??= ['table' => self::text($row, 'REFERENCED_TABLE_NAME'), 'columns' => []];
+                $this->parentKeysOfOthers[$name]['columns'][] = self::text($row, 'REFERENCED_COLUMN_NAME');
+            }
             $fks[self::text($row, 'CONSTRAINT_NAME')] = [
                 'name'             => self::text($row, 'CONSTRAINT_NAME'),
                 'table'            => self::text($row, 'TABLE_NAME'),

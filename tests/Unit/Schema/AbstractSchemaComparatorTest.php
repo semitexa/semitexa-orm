@@ -22,7 +22,7 @@ use Semitexa\Orm\Domain\Model\SchemaDiff;
  * directly, for both.
  *
  * The FK guard below is not hypothetical. Moving `compareIndexes()` to the base
- * while `$fkIndexNames` stayed `private` on each subclass produced a silent
+ * while its list stayed `private` on each subclass produced a silent
  * failure: PHP answers `isset()` on a parent's view of a child's private
  * property with `false` and raises nothing, so the guard would have kept
  * "working" while protecting nothing — and the first migration to drop an

@@ -111,9 +111,9 @@ class SchemaDiff
     }
 
     /**
-     * MySQL may have made this index by itself, for a key that goes in the same sync. Such a one it takes away by itself
-     * again when an index that begins with its columns is added, also with the key gone already; a DROP after that finds
-     * nothing (1091). So it is dropped before any is added.
+     * MySQL may have made this index by itself, for a key that goes in the same sync or went before: the catalogue does
+     * not say. Such a one it takes away by itself again when an index that begins with its columns is added, also with
+     * the key long gone; a DROP after that finds nothing (1091). So it is dropped before any is added.
      */
     public function markIndexMadeForAKey(string $tableName, string $indexName): void
     {

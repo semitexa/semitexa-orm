@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Orm\Adapter\MySqlType;
+use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Application\Service\Schema\SchemaCollector;
 use Semitexa\Orm\Application\Service\Schema\SchemaComparator;
 use Semitexa\Orm\Attribute\BelongsTo;
@@ -80,6 +81,17 @@ final readonly class UnkeyedBookAloneOnItsShelf
     ) {}
 }
 
+#[FromTable(name: 'unkeyed_book')]
+#[Index(columns: ['place', 'shelf_id'], unique: true, name: 'uniq_turned')]
+final readonly class UnkeyedBookAloneInItsPlace
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'auto')] #[Column(type: MySqlType::Bigint)] public ?int $id,
+        #[Column(name: 'shelf_id', type: MySqlType::Bigint)] public int $shelf_id = 0,
+        #[Column(name: 'place', type: MySqlType::Int)] public int $place = 0,
+    ) {}
+}
+
 /**
  * tk-orm-index-of-a-key-that-goes-is-dropped-a-sync-later: the sync that dropped a key left its index, since a key rested
  * on it, and the next one dropped it. What MySQL does by itself with an index it has made for a key is why this needs MySQL.
@@ -110,7 +122,7 @@ final class AKeyThatGoesTakesItsIndexTest extends TestCase
 
     /**
      * @param class-string $after
-     * @param list<string> $byHand
+     * @param list<string> $byHand done between the two, {key} as below
      * @param list<string> $does {key}: the name of the key, and of the index MySQL makes for it
      * @param list<string> $left
      */
@@ -121,7 +133,7 @@ final class AKeyThatGoesTakesItsIndexTest extends TestCase
         $this->sync(UnkeyedBookOfAShelf::class);
         $key = $this->keys()[0] ?? '';
         foreach ($byHand as $sql) {
-            $this->orm->getAdapter()->execute($sql);
+            $this->orm->getAdapter()->execute(str_replace('{key}', SqlIdentifier::quote($key, '`'), $sql));
         }
 
         self::assertSame(array_map(static fn (string $what): string => str_replace('{key}', $key, $what), $does), $this->sync($after, allowDestructive: true));
@@ -149,19 +161,104 @@ final class AKeyThatGoesTakesItsIndexTest extends TestCase
         yield 'and a unique one gets another name' => [
             UnkeyedBookAloneOnItsShelf::class, ['CREATE UNIQUE INDEX by_hand ON unkeyed_book (shelf_id)'], [$key, "Add index 'uniq_shelf' on 'unkeyed_book'", $byHand], ['uniq_shelf'],
         ];
+
+        // What a sync left that dropped the key alone. MySQL still knows whose the index is.
+        $gone = 'ALTER TABLE unkeyed_book DROP FOREIGN KEY {key}';
+        yield 'the key went before' => [UnkeyedBook::class, [$gone], [$made], []];
+        yield 'the key went before, and one of its columns is declared' => [UnkeyedBookFoundByItsShelf::class, [$gone], [$made, "Add index 'idx_shelf' on 'unkeyed_book'"], ['idx_shelf']];
+        yield 'the key went before, and one is declared that begins with its columns' => [UnkeyedBookFoundByItsPlace::class, [$gone], [$made, "Add index 'idx_place' on 'unkeyed_book'"], ['idx_place']];
     }
 
-    /** It serves the key of another table as well, which this sync leaves alone. MySQL refuses to drop it (1553). */
+    /**
+     * tk-orm-index-that-another-table-points-at-stops-the-sync. The other table is not the code's, so its key stays, and
+     * MySQL drops no index that is the last to be what the key points at (1553): the sync stopped there, each time.
+     *
+     * @param class-string $after
+     * @param list<string> $byHand
+     * @param list<string> $does
+     * @param list<string> $left
+     */
     #[Test]
-    public function an_index_that_another_key_points_at_does_not_go_with_this_one(): void
+    #[DataProvider('pointedAt')]
+    public function what_a_key_of_another_table_points_at_stays_and_the_rest_is_done(string $after, string $pointsAt, array $byHand, array $does, array $left, bool $strict = true): void
     {
-        $this->sync(UnkeyedBookOfAShelf::class);
-        [$key] = $this->keys();
-        $this->orm->getAdapter()->execute('CREATE UNIQUE INDEX by_hand ON unkeyed_book (shelf_id)');
-        $this->orm->getAdapter()->execute('CREATE TABLE ' . self::FOREIGN . ' (id INT PRIMARY KEY, shelf BIGINT, FOREIGN KEY (shelf) REFERENCES unkeyed_book (shelf_id))');
+        $this->sync(UnkeyedBook::class);
+        foreach ($byHand as $sql) {
+            $this->orm->getAdapter()->execute($sql);
+        }
+        $this->pointAt($pointsAt, $strict);
 
-        self::assertSame(["Drop FK constraint '{$key}' from 'unkeyed_book'"], $this->sync(UnkeyedBook::class, allowDestructive: true));
-        self::assertSame([[], ['by_hand']], [$this->keys(), $this->indexes()]);
+        self::assertSame($does, $this->sync($after, allowDestructive: true));
+
+        self::assertSame($left, $this->indexes());
+        self::assertSame([], $this->sync($after, allowDestructive: true), 'nothing is left to do');
+        self::assertCount(1, $this->column("SELECT CONSTRAINT_NAME AS v FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = '" . self::FOREIGN . "'"));
+    }
+
+    /** @return iterable<string, array{0: class-string, 1: string, 2: list<string>, 3: list<string>, 4: list<string>, 5?: bool}> */
+    public static function pointedAt(): iterable
+    {
+        $parent = 'CREATE UNIQUE INDEX by_hand ON unkeyed_book (shelf_id)';
+        $drop = static fn (string $name): string => "Drop index '{$name}' from 'unkeyed_book'";
+        $add = static fn (string $name): string => "Add index '{$name}' on 'unkeyed_book'";
+
+        yield 'the last one' => [UnkeyedBook::class, 'shelf_id', [$parent], [], ['by_hand']];
+        yield 'beside others that go' => [
+            UnkeyedBook::class, 'shelf_id', [$parent, 'CREATE INDEX a_plain ON unkeyed_book (shelf_id)', 'CREATE UNIQUE INDEX a_wider ON unkeyed_book (shelf_id, place)'], [$drop('a_plain'), $drop('a_wider')], ['by_hand'],
+        ];
+        yield 'one of two alike' => [UnkeyedBook::class, 'shelf_id', [$parent, 'CREATE UNIQUE INDEX second ON unkeyed_book (shelf_id)'], [$drop('second')], ['by_hand']];
+        yield 'of two columns in their order' => [
+            UnkeyedBook::class, 'shelf_id, place', ['CREATE UNIQUE INDEX by_hand ON unkeyed_book (shelf_id, place)', 'CREATE UNIQUE INDEX a_turned ON unkeyed_book (place, shelf_id)'], [$drop('a_turned')], ['by_hand'],
+        ];
+        yield 'one not unique is declared' => [UnkeyedBookFoundByItsShelf::class, 'shelf_id', [$parent], [$add('idx_shelf')], ['by_hand', 'idx_shelf']];
+        yield 'a unique one is declared, and is there first' => [UnkeyedBookAloneOnItsShelf::class, 'shelf_id', [$parent], [$add('uniq_shelf'), $drop('by_hand')], ['uniq_shelf']];
+        yield 'the declared name is on other columns' => [
+            UnkeyedBookAloneOnItsShelf::class, 'shelf_id', [$parent, 'CREATE UNIQUE INDEX uniq_shelf ON unkeyed_book (place)'], ["Recreate index 'uniq_shelf' on 'unkeyed_book'", $drop('by_hand')], ['uniq_shelf'],
+        ];
+        yield 'and the one that had them is not the last' => [
+            UnkeyedBookFoundByItsPlace::class, 'shelf_id', ['CREATE UNIQUE INDEX idx_place ON unkeyed_book (shelf_id)', 'CREATE UNIQUE INDEX second ON unkeyed_book (shelf_id)'], ["Recreate index 'idx_place' on 'unkeyed_book'"], ['idx_place', 'second'],
+        ];
+        yield 'a unique one is declared of its columns in another order' => [
+            UnkeyedBookAloneInItsPlace::class, 'shelf_id, place', ['CREATE UNIQUE INDEX by_hand ON unkeyed_book (shelf_id, place)'], [$add('uniq_turned')], ['by_hand', 'uniq_turned'],
+        ];
+        // restrict_fk_on_non_standard_key = OFF, or MySQL before 8.4: the key points at whatever index its columns lead.
+        $plain = 'CREATE INDEX by_hand ON unkeyed_book (shelf_id)';
+        yield 'none is unique' => [UnkeyedBook::class, 'shelf_id', [$plain, 'CREATE UNIQUE INDEX wider ON unkeyed_book (shelf_id, place)'], [], ['by_hand', 'wider'], false];
+        yield 'none is unique, and one is declared' => [UnkeyedBookAloneOnItsShelf::class, 'shelf_id', [$plain], [$add('uniq_shelf'), $drop('by_hand')], ['uniq_shelf'], false];
+        yield 'the primary key is what it points at' => [UnkeyedBook::class, 'id', ['CREATE INDEX by_hand ON unkeyed_book (id, place)'], [$drop('by_hand')], []];
+    }
+
+    /** The key that points at it goes as well, so nothing needs it afterwards. */
+    #[Test]
+    public function what_only_a_key_that_goes_points_at_goes_with_it(): void
+    {
+        $this->sync(UnkeyedBook::class);
+        $this->orm->getAdapter()->execute('CREATE UNIQUE INDEX by_hand ON unkeyed_book (shelf_id)');
+        $this->orm->getAdapter()->execute('ALTER TABLE unkeyed_shelf ADD CONSTRAINT to_the_book FOREIGN KEY (id) REFERENCES unkeyed_book (shelf_id)');
+
+        self::assertSame(["Drop FK constraint 'to_the_book' from 'unkeyed_shelf'", "Drop index 'by_hand' from 'unkeyed_book'"], $this->sync(UnkeyedBook::class, allowDestructive: true));
+        self::assertSame([], $this->sync(UnkeyedBook::class, allowDestructive: true), 'nothing is left to do');
+    }
+
+    /** One that is there already is what a key to come rests on. Dropped after the key was made, it stopped the sync: 1553, or 1091 for one MySQL had made. */
+    #[Test]
+    public function an_index_that_is_there_before_the_key_stays_for_it(): void
+    {
+        $this->sync(UnkeyedBook::class);
+        $this->orm->getAdapter()->execute('CREATE INDEX by_hand ON unkeyed_book (shelf_id)');
+        $made = $this->sync(UnkeyedBookOfAShelf::class, allowDestructive: true);
+        self::assertCount(1, $made, implode('; ', $made));
+        self::assertSame(['by_hand'], $this->indexes());
+        self::assertSame([], $this->sync(UnkeyedBookOfAShelf::class, allowDestructive: true), 'nothing is left to do');
+
+        $keys = $this->keys();
+        $dropTheKey = 'ALTER TABLE unkeyed_book DROP FOREIGN KEY ' . SqlIdentifier::quote($keys[0] ?? '', '`');
+        $this->orm->getAdapter()->execute($dropTheKey . ', DROP INDEX by_hand');
+        self::assertSame($made, $this->sync(UnkeyedBookOfAShelf::class, allowDestructive: true));
+        $this->orm->getAdapter()->execute($dropTheKey);
+        self::assertSame($keys, $this->indexes(), 'the one MySQL had made for it is left');
+        self::assertSame($made, $this->sync(UnkeyedBookOfAShelf::class, allowDestructive: true));
+        self::assertSame([], $this->sync(UnkeyedBookOfAShelf::class, allowDestructive: true), 'nothing is left to do');
     }
 
     /** Without the flag the key stays, and so does what it rests on. */
@@ -228,6 +325,27 @@ final class AKeyThatGoesTakesItsIndexTest extends TestCase
         $plan = $engine->buildPlan($comparator->compare((new SchemaCollector($discovery, 'mysql'))->collect()));
 
         return array_values(array_map(static fn (DdlOperation $done): string => $done->description, $engine->execute($plan, $allowDestructive)));
+    }
+
+    private function pointAt(string $columns, bool $strict): void
+    {
+        $sql = 'CREATE TABLE ' . self::FOREIGN . " (n INT PRIMARY KEY, id BIGINT, shelf_id BIGINT, place INT, FOREIGN KEY ({$columns}) REFERENCES unkeyed_book ({$columns}))";
+        $of = "SHOW VARIABLES LIKE 'restrict_fk_on_non_standard_key'";
+        if ($strict || $this->orm->getAdapter()->query($of)->fetchAll() === []) {
+            $this->orm->getAdapter()->execute($sql);
+
+            return;
+        }
+        // Asked of one connection, so on that one: DDL ends a transaction, and a run() of its own would find it gone.
+        $pool = $this->orm->getPool();
+        $connection = $pool->pop();
+        try {
+            $connection->exec('SET SESSION restrict_fk_on_non_standard_key = OFF');
+            $connection->exec($sql);
+        } finally {
+            $connection->exec('SET SESSION restrict_fk_on_non_standard_key = DEFAULT');
+            $pool->push($connection);
+        }
     }
 
     /** @return list<string> */
