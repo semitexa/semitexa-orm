@@ -180,7 +180,15 @@ final class SqliteTextTest extends TestCase
         foreach (['я', '漢', '🎉'] as $character) {
             for ($before = 0; $before < 4; $before++) {
                 $text = str_repeat('x', $before) . $character . 'я';
+                self::assertGreaterThan(0, strcmp(UnicodeCi::key($text), UnicodeCi::key('')));
                 self::assertSame(UnicodeCi::key($text), UnicodeCi::key($accents . $text), "{$before} letters, then {$character}");
+                for ($broken = 1; $broken < 6; $broken++) {
+                    self::assertSame(
+                        UnicodeCi::key(str_repeat('x', $before) . $character . str_repeat("\u{FFFD}", $broken) . 'я'),
+                        UnicodeCi::key($accents . str_repeat('x', $before) . $character . str_repeat("\x80", $broken) . 'я'),
+                        "{$before} letters, then {$character} and {$broken} bytes that belong to nothing",
+                    );
+                }
                 self::assertTrue(UnicodeCi::like('%' . $text . str_repeat('Ю', 1000), $accents . $text . str_repeat('ю', 1000)), "{$before} letters, then {$character}");
             }
         }
@@ -260,11 +268,16 @@ final class SqliteTextTest extends TestCase
         foreach (['e', 'é', 'я', "e\u{301}"] as $letter) {
             $text = str_repeat($letter, 1023);
             self::assertLessThan(0, strcmp(UnicodeCi::key($text . 'а'), UnicodeCi::key($text . 'б')), $letter);
-            self::assertSame(UnicodeCi::key($text . $letter . 'а'), UnicodeCi::key($text . $letter . 'б'), $letter);
+            $full = UnicodeCi::key($text . $letter);
+            self::assertSame(1025, mb_strlen($full, 'UTF-8'), "{$letter}: 1024 weights, and the space a text goes on in");
+            self::assertSame([$full, $full], [UnicodeCi::key($text . $letter . 'а'), UnicodeCi::key($text . $letter . 'б')], $letter);
         }
-        self::assertSame(UnicodeCi::key(str_repeat('e', 5000)), UnicodeCi::key(str_repeat('É', 5000)));
+        $full = UnicodeCi::key(str_repeat('e', 1024));
+        self::assertSame([$full, $full], [UnicodeCi::key(str_repeat('e', 5000)), UnicodeCi::key(str_repeat('É', 5000))]);
         self::assertLessThan(0, strcmp(UnicodeCi::key(str_repeat("\u{301}", 5000) . 'а'), UnicodeCi::key(str_repeat("\u{301}", 5000) . 'б')));
-        self::assertSame(UnicodeCi::key(str_repeat("\u{FFFD}", 1024)), UnicodeCi::key(str_repeat("\x80", 5000)), 'and one that is no text at all');
+        $full = UnicodeCi::key(str_repeat("\u{FFFD}", 1024));
+        self::assertSame(1025, mb_strlen($full, 'UTF-8'));
+        self::assertSame($full, UnicodeCi::key(str_repeat("\x80", 5000)), 'and one that is no text at all');
     }
 
     /** A worker keeps what it made of the last patterns, not of every search a visitor ever typed. */

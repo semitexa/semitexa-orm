@@ -161,16 +161,18 @@ final class UnicodeCi
     /** The next bytes of a text, without a character cut in two. By hand: the polyfill of mbstring has no mb_strcut(). */
     private static function block(string $text, int $at): string
     {
-        $length = self::BLOCK;
-        if (strlen($text) - $at <= $length) {
+        if (strlen($text) - $at <= self::BLOCK) {
             return substr($text, $at);
         }
-        // A byte 10xxxxxx goes on with a character, which is four of them at most.
-        while ($length > self::BLOCK - 3 && (ord($text[$at + $length]) & 0xC0) === 0x80) {
-            $length--;
+        // A byte 10xxxxxx goes on with a character, which is four bytes at most.
+        for ($length = self::BLOCK; $length > self::BLOCK - 4; $length--) {
+            if ((ord($text[$at + $length]) & 0xC0) !== 0x80) {
+                return substr($text, $at, $length);
+            }
         }
 
-        return substr($text, $at, $length);
+        // Four such bytes in a row: the last of them goes on with nothing, and what stands before it may be whole.
+        return substr($text, $at, self::BLOCK);
     }
 
     /** The text with one character for all that are the same letter: in it a long pattern is looked for as it is written. */
