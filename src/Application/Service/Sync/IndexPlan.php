@@ -16,7 +16,8 @@ use Semitexa\Orm\Domain\Model\SchemaDiff;
  *
  * An index that becomes another one under its own name is replaced: by one statement on MySQL, by a DROP and a CREATE
  * on SQLite. MySQL lets no index go that a foreign key rests on (1553), be it replaced in the same breath, until another
- * one serves the key. So what is only added goes first there: it may be the one that does.
+ * one serves the key. So what is only added goes first there: it may be the one that does. Before that goes only what
+ * MySQL would take away itself with the addition ({@see SchemaDiff::markIndexMadeForAKey()}).
  */
 final readonly class IndexPlan
 {
@@ -49,15 +50,20 @@ final readonly class IndexPlan
             }
         }
 
+        $first = [];
         $gone = [];
         foreach ($diff->getDropIndexes() as $table => $names) {
             foreach ($names as $name) {
                 $by = $replacing[$this->key($table, $name)] ?? null;
+                if ($by === null && $diff->isIndexMadeForAKey($table, $name)) {
+                    $first[] = $this->dropping($table, $name);
+                    continue;
+                }
                 // A unique key widened under its name loses nothing (SchemaDiff::markUniqueIndexWidened()).
                 array_push($gone, ...($by === null ? [$this->dropping($table, $name)] : $this->replacing($table, $name, $by[0], $by[1], $diff->isUniqueIndexWidened($table, $name))));
             }
         }
-        foreach ($this->isSqlite ? [...$gone, ...$added] : [...$added, ...$gone] as $operation) {
+        foreach ($this->isSqlite ? [...$first, ...$gone, ...$added] : [...$first, ...$added, ...$gone] as $operation) {
             $plan->addOperation($operation);
         }
     }

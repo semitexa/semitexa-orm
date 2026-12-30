@@ -72,6 +72,23 @@ final class SyncEngineOrderTest extends TestCase
         ], (new SyncEngine(new SqliteAdapter('sqlite::memory:')))->buildPlan($diff)->toSqlStatements(includeDestructive: true));
     }
 
+    /** MySQL takes away with the addition what it had made for a key that is gone, and a DROP after it finds nothing (1091). */
+    #[Test]
+    public function on_mysql_an_index_made_for_a_key_is_dropped_before_any_is_added(): void
+    {
+        $diff = new SchemaDiff();
+        $diff->addDropIndex('books', 'idx_old');
+        $diff->addDropIndex('books', 'fk_books_shelf_id');
+        $diff->markIndexMadeForAKey('books', 'fk_books_shelf_id');
+        $diff->addAddIndex('books', new IndexDefinition(['shelf_id', 'place'], false, 'idx_shelf'), 'idx_shelf');
+
+        self::assertSame([
+            'ALTER TABLE `books` DROP INDEX `fk_books_shelf_id`',
+            'ALTER TABLE `books` ADD INDEX `idx_shelf` (`shelf_id`, `place`)',
+            'ALTER TABLE `books` DROP INDEX `idx_old`',
+        ], (new SyncEngine($this->createStub(DatabaseAdapterInterface::class)))->buildPlan($diff)->toSqlStatements(includeDestructive: true));
+    }
+
     /** One name to the server, whatever its letters: added before the other had gone, it would be there twice (1061). */
     #[Test]
     public function an_index_that_takes_the_name_of_another_in_other_letters_replaces_it(): void

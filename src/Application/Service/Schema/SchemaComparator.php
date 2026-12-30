@@ -43,6 +43,8 @@ class SchemaComparator extends AbstractSchemaComparator
         $this->referencedColumns = [];
         $dbFks = $this->readDbForeignKeys();
 
+        $this->indexesOfGoingKeys = $this->readIndexesOfGoingKeys($codeSchema, $dbSchema);
+
         // Tables in code but not in DB → CREATE
         foreach ($codeSchema as $tableName => $tableDefinition) {
             if (!isset($dbSchema[$tableName])) {
@@ -73,6 +75,36 @@ class SchemaComparator extends AbstractSchemaComparator
         $this->compareForeignKeys($codeSchema, $dbFks, $diff, $this->ignoreTables);
 
         return $diff;
+    }
+
+    /**
+     * Those of {@see $fkIndexNames} that no key needs once this sync has dropped the ones the code no longer has: no key of
+     * the code, there already or to come, and none that points at them from another table.
+     *
+     * @param array<string, TableDefinition> $codeSchema
+     * @param array<string, DbTableState> $dbSchema
+     * @return array<string, true>
+     */
+    private function readIndexesOfGoingKeys(array $codeSchema, array $dbSchema): array
+    {
+        $needed = [];
+        foreach ($codeSchema as $table) {
+            foreach ($table->getForeignKeys() as $key) {
+                $needed[$key->table][strtolower($key->column)] = true;
+            }
+        }
+
+        $going = [];
+        foreach ($dbSchema as $tableName => $table) {
+            foreach ($table->getIndexes() as $index) {
+                $at = $tableName . '.' . $index->name;
+                if (isset($this->fkIndexNames[$at]) && !isset($needed[$tableName][strtolower($index->columns[0] ?? '')]) && !$this->anyReferenced($tableName, $index->columns)) {
+                    $going[$at] = true;
+                }
+            }
+        }
+
+        return $going;
     }
 
     /**

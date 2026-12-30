@@ -49,6 +49,14 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
     protected array $fkIndexNames = [];
 
     /**
+     * Of these, the ones under no key but one that this sync drops: with that key they go. Before its drop the index is
+     * still in use, so nothing that may run without --allow-destructive goes by this list.
+     *
+     * @var array<string, bool>
+     */
+    protected array $indexesOfGoingKeys = [];
+
+    /**
      * "table.column" of every column a foreign key in the database points at.
      * A unique index holding one may be the parent key of a constraint this
      * ORM did not declare (it only references primary keys): SQLite wants a
@@ -161,8 +169,8 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 if (!$idx->namedByUs) {
                     // One that a foreign key rests on stays: MySQL refuses to drop it (1553), and takes the one it made
                     // for the key away by itself when the declared one is there.
-                    if (!$this->refusesToDropTheIndexOfAKey() || !isset($this->fkIndexNames[$tableName . '.' . $alike->name])) {
-                        $diff->addDropIndex($tableName, $alike->name);
+                    if (!$this->refusesToDropTheIndexOfAKey() || $this->mayGo($tableName, $alike)) {
+                        $this->drop($diff, $tableName, $alike);
                     }
                     $diff->addAddIndex($tableName, $idx, $idx->nameIn($tableName));
                 }
@@ -175,9 +183,25 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
         // Indexes in DB that were not matched by any code index → DROP
         // But never drop indexes required by FK constraints (MySQL error 1553)
         foreach ($dbIndexMap as $name => $dbIdx) {
-            if (!isset($matchedDbNames[$name]) && !isset($this->fkIndexNames[$tableName . '.' . $dbIdx->name])) {
-                $diff->addDropIndex($tableName, $dbIdx->name);
+            if (!isset($matchedDbNames[$name]) && $this->mayGo($tableName, $dbIdx)) {
+                $this->drop($diff, $tableName, $dbIdx);
             }
+        }
+    }
+
+    private function mayGo(string $tableName, DbIndexState $index): bool
+    {
+        $at = $tableName . '.' . $index->name;
+
+        return !isset($this->fkIndexNames[$at]) || isset($this->indexesOfGoingKeys[$at]);
+    }
+
+    private function drop(SchemaDiff $diff, string $tableName, DbIndexState $index): void
+    {
+        $diff->addDropIndex($tableName, $index->name);
+        // MySQL makes no unique one for a key.
+        if (!$index->unique && isset($this->indexesOfGoingKeys[$tableName . '.' . $index->name])) {
+            $diff->markIndexMadeForAKey($tableName, $index->name);
         }
     }
 
@@ -329,7 +353,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
     }
 
     /** @param array<string> $columns */
-    private function anyReferenced(string $tableName, array $columns): bool
+    protected function anyReferenced(string $tableName, array $columns): bool
     {
         foreach ($columns as $column) {
             if (isset($this->referencedColumns[strtolower($tableName . '.' . $column)])) {
