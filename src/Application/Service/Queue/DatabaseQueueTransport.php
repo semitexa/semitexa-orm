@@ -40,6 +40,8 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
     private const CLAIM_CANDIDATES = 5;
     /** A queue that always has work still has its dead workers' rows failed this often. */
     private const EXHAUSTED_SWEEP_SECONDS = 60;
+    /** What the sweep says of a message whose worker is gone: the one reason a late error may take the place of. */
+    private const LEASE_RAN_OUT = 'Its lease ran out on the last attempt: the worker stopped in the middle of it.';
 
     private int $exhaustedSweptAt = 0;
     private ?string $driver = null;
@@ -278,9 +280,9 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
             $this->adapter()->execute(
                 "UPDATE queue_messages
                  SET status = 'failed', lease_owner = NULL, lease_expires_at = NULL,
-                     last_error = 'Its lease ran out on the last attempt: the worker stopped in the middle of it.'
+                     last_error = :last_error
                  WHERE id = UNHEX(:id) AND status = 'processing' AND lease_expires_at < {$now} AND attempt_count >= max_attempts",
-                ['id' => Row::of($row)->string('id')],
+                ['id' => Row::of($row)->string('id'), 'last_error' => self::LEASE_RAN_OUT],
             );
         }
     }
@@ -406,15 +408,18 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
         $retryIn = $exhausted ? null : min($this->leaseSeconds(), 5 * (2 ** min(10, $attempt - 1)));
         // Only while this consumer still holds the lease: a consumer that ran
         // past it set back to queued a row another consumer was working on.
+        // Or a last attempt that ran past its lease and was failed by the sweep
+        // meanwhile: its real error replaces the sweep's words, and those alone.
+        // The message may have been retried since, and what that retry failed
+        // with stays. Written only then, not asked of the database as
+        // `:exhausted = 1`: SQLite is given a value as text, no number to it.
         return $this->adapter()->execute(
             'UPDATE queue_messages
              SET status = :status, lease_owner = NULL, lease_expires_at = NULL, last_error = :last_error, queued_at = ' . ($retryIn === null ? 'queued_at' : $this->sqlNow($retryIn)) . '
-             WHERE id = UNHEX(:id) AND (lease_owner = :owner OR (:exhausted_too = 1 AND status = \'failed\' AND lease_owner IS NULL))',
+             WHERE id = UNHEX(:id) AND (lease_owner = :owner' . ($exhausted ? ' OR (status = \'failed\' AND lease_owner IS NULL AND last_error = :ran_out)' : '') . ')',
             [
+                ...($exhausted ? ['ran_out' => self::LEASE_RAN_OUT] : []),
                 'owner' => $this->consumerId(),
-                // A last attempt that ran past its lease was failed by the
-                // sweep meanwhile: its real error replaces "lease ran out".
-                'exhausted_too' => $exhausted ? 1 : 0,
                 'status' => $exhausted ? 'failed' : 'queued',
                 // The column is VARCHAR(512): characters, and of UTF-8 only.
                 'last_error' => Str::clip($e::class . ': ' . $e->getMessage(), 512),
