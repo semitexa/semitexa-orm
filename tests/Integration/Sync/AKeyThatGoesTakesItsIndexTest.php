@@ -6,6 +6,7 @@ namespace Semitexa\Orm\Tests\Integration\Sync;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Discovery\ClassDiscovery;
 use Semitexa\Orm\Adapter\MySqlType;
@@ -25,6 +26,15 @@ use Semitexa\Orm\Tests\Support\RequiresDatabase;
 final readonly class UnkeyedShelf
 {
     public function __construct(#[PrimaryKey(strategy: 'auto')] #[Column(type: MySqlType::Bigint)] public ?int $id) {}
+}
+
+#[FromTable(name: 'unkeyed_shelf')]
+final readonly class UnkeyedShelfInARoom
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'auto')] #[Column(type: MySqlType::Bigint)] public ?int $id,
+        #[Column(name: 'room', type: MySqlType::Int)] public int $room = 0,
+    ) {}
 }
 
 #[FromTable(name: 'unkeyed_book')]
@@ -261,6 +271,36 @@ final class AKeyThatGoesTakesItsIndexTest extends TestCase
         self::assertSame([], $this->sync(UnkeyedBookOfAShelf::class, allowDestructive: true), 'nothing is left to do');
     }
 
+    /**
+     * To the comparison a key of two columns that has the name of the declared one is that one, by the last of them: it
+     * stays, and what it rests on at both ends with it. Under another name it goes, and all of that too.
+     *
+     * @param list<string> $does {key} as above
+     */
+    #[Test]
+    #[TestWith([true, ["Drop index 'another' from 'unkeyed_book'", "Drop index 'another' from 'unkeyed_shelf'"]])]
+    #[TestWith([false, [
+        "Drop FK constraint 'by_hand' from 'unkeyed_book'", "Add FK constraint '{key}' on 'unkeyed_book'.shelf_id → 'unkeyed_shelf'.id",
+        "Drop index 'another' from 'unkeyed_book'", "Drop index 'by_hand' from 'unkeyed_book'", "Drop index 'another' from 'unkeyed_shelf'", "Drop index 'by_hand' from 'unkeyed_shelf'",
+    ]])]
+    public function what_a_key_of_two_columns_rests_on_stays_and_goes_with_it(bool $itsName, array $does): void
+    {
+        $this->sync(UnkeyedBookOfAShelf::class, shelf: UnkeyedShelfInARoom::class);
+        $key = $this->keys()[0] ?? '';
+        $name = SqlIdentifier::quote($key, '`');
+        foreach ([
+            "ALTER TABLE unkeyed_book DROP FOREIGN KEY {$name}, DROP INDEX {$name}, ADD INDEX by_hand (place, shelf_id), ADD INDEX another (place)",
+            'ALTER TABLE unkeyed_shelf ADD UNIQUE INDEX by_hand (room, id), ADD INDEX another (room)',
+            'ALTER TABLE unkeyed_book ADD CONSTRAINT ' . ($itsName ? $name : 'by_hand') . ' FOREIGN KEY (place, shelf_id) REFERENCES unkeyed_shelf (room, id) ON DELETE RESTRICT ON UPDATE RESTRICT',
+        ] as $sql) {
+            $this->orm->getAdapter()->execute($sql);
+        }
+        $sync = fn (): array => $this->sync(UnkeyedBookOfAShelf::class, allowDestructive: true, shelf: UnkeyedShelfInARoom::class);
+
+        self::assertSame(array_map(static fn (string $what): string => str_replace('{key}', $key, $what), $does), $sync());
+        self::assertSame([], $sync(), 'nothing is left to do');
+    }
+
     /** Without the flag the key stays, and so does what it rests on. */
     #[Test]
     public function a_sync_that_may_not_drop_the_key_leaves_its_index(): void
@@ -312,12 +352,13 @@ final class AKeyThatGoesTakesItsIndexTest extends TestCase
 
     /**
      * @param class-string $book
+     * @param class-string $shelf
      * @return list<string> what was done
      */
-    private function sync(string $book, bool $allowDestructive = false): array
+    private function sync(string $book, bool $allowDestructive = false, string $shelf = UnkeyedShelf::class): array
     {
         $discovery = $this->createStub(ClassDiscovery::class);
-        $discovery->method('findClassesWithAttribute')->willReturn([UnkeyedShelf::class, $book]);
+        $discovery->method('findClassesWithAttribute')->willReturn([$shelf, $book]);
         // The code knows these tables: any other of a shared database would read as one to mark for a drop.
         $others = array_diff($this->column('SELECT TABLE_NAME AS v FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()'), self::TABLES);
         $comparator = new SchemaComparator($this->orm->getAdapter(), $this->column('SELECT DATABASE() AS v')[0] ?? '', $others);
