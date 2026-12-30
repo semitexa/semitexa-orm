@@ -379,6 +379,8 @@ class SqliteAdapter implements DialectAwareInterface, DatabaseAdapterInterface, 
             $this->options + $defaultOptions,
         );
 
+        SqliteText::register($pdo);
+
         // Enable foreign key constraints (disabled by default in SQLite)
         $pdo->exec('PRAGMA foreign_keys = ON');
 

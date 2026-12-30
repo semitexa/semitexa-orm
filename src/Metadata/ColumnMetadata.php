@@ -23,6 +23,12 @@ final readonly class ColumnMetadata
         public ?string $primaryKeyStrategy = null,
     ) {}
 
+    /** Whether the column holds words, which a collation compares and sorts: not JSON, an enum or bytes. */
+    public function isText(): bool
+    {
+        return $this->type instanceof \BackedEnum && in_array($this->type->value, ['varchar', 'char', 'text', 'mediumtext', 'longtext'], true);
+    }
+
     /** The column as TypeCaster reads it, to cast a value for this column. */
     public function toDefinition(): ColumnDefinition
     {

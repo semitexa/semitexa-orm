@@ -31,6 +31,7 @@ final class ResourceModelAggregate
         private readonly string $tableName,
         private readonly string $whereSql,
         private readonly array $params,
+        private readonly ?ColumnSql $columns = null,
     ) {}
 
     /**
@@ -90,10 +91,11 @@ final class ResourceModelAggregate
         // in the select list. It is a function of the column, so the pairs are
         // exactly the distinct values.
         $sql = sprintf(
-            'SELECT DISTINCT %1$s AS __v, CASE WHEN %1$s IS NULL THEN 1 ELSE 0 END AS __n FROM %2$s%3$s ORDER BY __n ASC, __v ASC',
+            'SELECT DISTINCT %1$s AS __v, CASE WHEN %1$s IS NULL THEN 1 ELSE 0 END AS __n FROM %2$s%3$s ORDER BY __n ASC, %4$s',
             $quoted,
             SqlIdentifier::quote($this->tableName),
             $this->whereSql,
+            $this->sortedBy($column, '__v'),
         );
 
         $values = [];
@@ -114,11 +116,12 @@ final class ResourceModelAggregate
         $this->assertOwnColumn($value);
         $quotedGroup = SqlIdentifier::quote($group->columnName);
         $sql = sprintf(
-            'SELECT %1$s AS __g, %2$s AS __a FROM %3$s%4$s GROUP BY %1$s ORDER BY __a DESC, %1$s ASC',
+            'SELECT %1$s AS __g, %2$s AS __a FROM %3$s%4$s GROUP BY %1$s ORDER BY __a DESC, %5$s',
             $quotedGroup,
             sprintf($aggregate, SqlIdentifier::quote($value->columnName)),
             SqlIdentifier::quote($this->tableName),
             $this->whereSql,
+            $this->sortedBy($group, $quotedGroup),
         );
 
         $out = [];
@@ -138,5 +141,10 @@ final class ResourceModelAggregate
                 $this->resourceModelClass,
             ));
         }
+    }
+
+    private function sortedBy(ColumnRef $column, string $expression): string
+    {
+        return $this->columns?->groupsSortedBy($column, $expression) ?? "{$expression} ASC";
     }
 }

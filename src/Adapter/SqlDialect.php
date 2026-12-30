@@ -78,6 +78,26 @@ interface SqlDialect
      */
     public function hasComments(): bool;
 
+    /**
+     * What ORDER BY sorts a text column by, so that `і` stands before `ї` on every database: the
+     * column itself where the database has a collation for it (MySQL), a function of it on SQLite,
+     * which orders by bytes. For raw SQL; a query of the ORM asks by itself.
+     *
+     * @param string $expression a quoted column, or the placeholder of a value it is compared with
+     */
+    public function textOrder(string $expression): string;
+
+    /**
+     * The condition `$column LIKE $pattern` that finds `Музей` by `музей` on every database: LIKE
+     * itself where the collation of the column says so (MySQL), a function on SQLite, whose LIKE
+     * folds the case of A-Z alone. For raw SQL; whereLike() and its kin ask by themselves.
+     *
+     * @param string $column  the column, quoted where its name needs it
+     * @param string $pattern the placeholder of the pattern
+     * @param string $escape  the character that makes `%`, `_` and itself literal: `!` for a LikePattern; '': the database's default, a backslash on MySQL and none on SQLite
+     */
+    public function textLike(string $column, string $pattern, string $escape = '', bool $negated = false): string;
+
     /** Whether two tables may each have an index of one name (MySQL), or the name is one for the whole database (SQLite). */
     public function namesIndexesPerTable(): bool;
 }

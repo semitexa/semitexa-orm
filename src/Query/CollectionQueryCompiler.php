@@ -21,7 +21,6 @@ use Semitexa\Core\Resource\Pagination\CollectionPage;
 use Semitexa\Core\Resource\Sort\CollectionSortRequest;
 use Semitexa\Core\Resource\Sort\SortDirection;
 use Semitexa\Core\Resource\Sort\SortTerm;
-use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Metadata\ColumnRef;
 use Semitexa\Orm\Metadata\ResourceModelMetadataRegistry;
 
@@ -347,25 +346,29 @@ final class CollectionQueryCompiler implements CollectionQueryCompilerInterface
             ));
         }
 
+        $columns = $query->columns();
         $branches = [];
         $bindings = [];
         foreach ($effectiveTerms as $i => $term) {
             $parts = [];
             for ($j = 0; $j < $i; $j++) {
-                $parts[] = sprintf('%s = ?', SqlIdentifier::quote($this->columnFor($modelClass, $effectiveTerms[$j]->field, $fieldMap)->columnName));
+                $column = $this->columnFor($modelClass, $effectiveTerms[$j]->field, $fieldMap);
+                $parts[] = sprintf('%s = %s', $columns->sortedBy($column), $columns->sortedBy($column, '?'));
                 $bindings[] = $cursorValues[$j];
             }
+            $column = $this->columnFor($modelClass, $term->field, $fieldMap);
             $parts[] = sprintf(
-                '%s %s ?',
-                SqlIdentifier::quote($this->columnFor($modelClass, $term->field, $fieldMap)->columnName),
+                '%s %s %s',
+                $columns->sortedBy($column),
                 $term->direction === SortDirection::Desc ? '<' : '>',
+                $columns->sortedBy($column, '?'),
             );
             $bindings[] = $cursorValues[$i];
 
             $branches[] = count($parts) > 1 ? '(' . implode(' AND ', $parts) . ')' : $parts[0];
         }
 
-        // @phpstan-ignore semitexa.builtSqlFragment (every identifier above went through SqlIdentifier::quote(), the operators are literals, every value is a bound ?)
+        // @phpstan-ignore semitexa.builtSqlFragment (sortedBy() quotes every identifier above, the operators are literals, every value is a bound ?)
         $query->whereRaw(implode(' OR ', $branches), $bindings);
     }
 
