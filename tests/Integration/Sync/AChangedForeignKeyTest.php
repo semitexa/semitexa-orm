@@ -110,6 +110,32 @@ final readonly class RekeyedBookFoundByItsShelf
     ) {}
 }
 
+/** Its key rests on an index with a name that another one takes in the version after it. */
+#[FromTable(name: 'rekeyed_book')]
+#[Index(columns: ['shelf_id'], name: 'idx_book_place')]
+final readonly class RekeyedBookWithAPlace
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'auto')] #[Column(type: MySqlType::Bigint)] public ?int $id,
+        #[Column(name: 'shelf_id', type: MySqlType::Bigint)] public int $shelf_id = 0,
+        #[Column(name: 'place', type: MySqlType::Int)] public int $place = 0,
+        #[BelongsTo(target: RekeyedShelf::class, foreignKey: 'shelf_id')] public ?RekeyedShelf $shelf = null,
+    ) {}
+}
+
+#[FromTable(name: 'rekeyed_book')]
+#[Index(columns: ['place'], name: 'idx_book_place')]
+#[Index(columns: ['shelf_id'], name: 'idx_book_shelf')]
+final readonly class RekeyedBookWithAPlaceOfItsOwn
+{
+    public function __construct(
+        #[PrimaryKey(strategy: 'auto')] #[Column(type: MySqlType::Bigint)] public ?int $id,
+        #[Column(name: 'shelf_id', type: MySqlType::Bigint)] public int $shelf_id = 0,
+        #[Column(name: 'place', type: MySqlType::Int)] public int $place = 0,
+        #[BelongsTo(target: RekeyedShelf::class, foreignKey: 'shelf_id')] public ?RekeyedShelf $shelf = null,
+    ) {}
+}
+
 #[FromTable(name: 'rekeyed_note')]
 final readonly class RekeyedNote
 {
@@ -170,6 +196,23 @@ final class AChangedForeignKeyTest extends TestCase
         self::assertSame(["Add index 'idx_book_shelf' on 'rekeyed_book'"], $this->sync(RekeyedBookFoundByItsShelf::class, allowDestructive: true));
         self::assertSame($left, $this->column("SELECT INDEX_NAME AS v FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rekeyed_book' AND INDEX_NAME <> 'PRIMARY' ORDER BY INDEX_NAME"));
         self::assertSame([], $this->sync(RekeyedBookFoundByItsShelf::class, allowDestructive: true), 'nothing is left to do');
+    }
+
+    /** MySQL refuses to replace it (1553) until the other one is there: every sync with --allow-destructive stopped at it. */
+    #[Test]
+    public function the_index_a_key_rests_on_changes_its_columns_when_another_one_serves_the_key(): void
+    {
+        $this->sync(RekeyedBookWithAPlace::class);
+
+        self::assertSame(
+            ["Add index 'idx_book_shelf' on 'rekeyed_book'", "Recreate index 'idx_book_place' on 'rekeyed_book'"],
+            $this->sync(RekeyedBookWithAPlaceOfItsOwn::class, allowDestructive: true),
+        );
+        self::assertSame(
+            ['idx_book_place:place', 'idx_book_shelf:shelf_id'],
+            $this->column("SELECT CONCAT(INDEX_NAME, ':', COLUMN_NAME) AS v FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rekeyed_book' AND INDEX_NAME <> 'PRIMARY' ORDER BY INDEX_NAME"),
+        );
+        self::assertSame([], $this->sync(RekeyedBookWithAPlaceOfItsOwn::class, allowDestructive: true), 'nothing is left to do');
     }
 
     /**

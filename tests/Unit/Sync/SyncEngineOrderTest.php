@@ -18,6 +18,7 @@ use Semitexa\Orm\Domain\Model\ColumnDefinition;
 use Semitexa\Orm\Domain\Model\DbColumnState;
 use Semitexa\Orm\Domain\Model\DdlOperation;
 use Semitexa\Orm\Domain\Model\ForeignKeyDefinition;
+use Semitexa\Orm\Domain\Model\IndexDefinition;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
 use Semitexa\Orm\Domain\Model\TableDefinition;
 
@@ -42,6 +43,46 @@ final class SyncEngineOrderTest extends TestCase
         self::assertSame(
             [DdlOperationType::DropForeignKey, DdlOperationType::AlterColumn, DdlOperationType::AddForeignKey, DdlOperationType::DropIndex, DdlOperationType::DropColumn],
             array_map(static fn (DdlOperation $operation): DdlOperationType => $operation->type, $plan->getOperations()),
+        );
+    }
+
+    /**
+     * MySQL lets no index go that a foreign key rests on until another one serves the key (1553), and the added one may be
+     * the one that does. Replaced first, it stopped every sync before the new one was made. SQLite knows no such rule.
+     */
+    #[Test]
+    public function on_mysql_an_added_index_is_made_before_another_is_replaced_or_dropped(): void
+    {
+        $diff = new SchemaDiff();
+        $diff->addDropIndex('books', 'idx_place');
+        $diff->addAddIndex('books', new IndexDefinition(['title'], false, 'idx_place'), 'idx_place');
+        $diff->addDropIndex('books', 'idx_old');
+        $diff->addAddIndex('books', new IndexDefinition(['shelf_id'], false, 'idx_shelf'), 'idx_shelf');
+
+        self::assertSame([
+            'ALTER TABLE `books` ADD INDEX `idx_shelf` (`shelf_id`)',
+            'ALTER TABLE `books` DROP INDEX `idx_place`, ADD INDEX `idx_place` (`title`)',
+            'ALTER TABLE `books` DROP INDEX `idx_old`',
+        ], (new SyncEngine($this->createStub(DatabaseAdapterInterface::class)))->buildPlan($diff)->toSqlStatements(includeDestructive: true));
+        self::assertSame([
+            'DROP INDEX "idx_place"',
+            'CREATE INDEX "idx_place" ON "books" ("title")',
+            'DROP INDEX "idx_old"',
+            'CREATE INDEX "idx_shelf" ON "books" ("shelf_id")',
+        ], (new SyncEngine(new SqliteAdapter('sqlite::memory:')))->buildPlan($diff)->toSqlStatements(includeDestructive: true));
+    }
+
+    /** One name to the server, whatever its letters: added before the other had gone, it would be there twice (1061). */
+    #[Test]
+    public function an_index_that_takes_the_name_of_another_in_other_letters_replaces_it(): void
+    {
+        $diff = new SchemaDiff();
+        $diff->addDropIndex('books', 'IDX_Place');
+        $diff->addAddIndex('books', new IndexDefinition(['title'], true, 'idx_place'), 'idx_place');
+
+        self::assertSame(
+            ['ALTER TABLE `books` DROP INDEX `IDX_Place`, ADD UNIQUE INDEX `idx_place` (`title`)'],
+            (new SyncEngine($this->createStub(DatabaseAdapterInterface::class)))->buildPlan($diff)->toSqlStatements(includeDestructive: true),
         );
     }
 

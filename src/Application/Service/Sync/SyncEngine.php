@@ -56,7 +56,7 @@ class SyncEngine
                 foreach ($table->getIndexes() as $index) {
                     $name = $index->name ?? $this->generateIndexName($table->name, $index->columns, $index->unique);
                     $plan->addOperation(new DdlOperation(
-                        sql: $this->generateAddIndex($table->name, $index, $name),
+                        sql: (new IndexPlan(true))->adding($table->name, $index, $name),
                         type: DdlOperationType::AddIndex,
                         tableName: $table->name,
                         isDestructive: false,
@@ -108,113 +108,7 @@ class SyncEngine
         $keys->afterColumns($plan, made: $withColumns, isDestructive: $this->isAlterDestructive(...));
 
         // 6–7. INDEX changes: DROP + ADD
-        //
-        // When an index is being recreated (same name appears in both drop and add
-        // lists for the same table), MySQL may refuse to drop it if a FK constraint
-        // depends on it (error 1553). Combining DROP INDEX + ADD INDEX into a single
-        // ALTER TABLE statement lets MySQL atomically swap the index definition
-        // without ever leaving the FK unsupported.
-        $dropIndexes = $diff->getDropIndexes();
-        $addIndexes  = $diff->getAddIndexes();
-
-        // Build a lookup of add-indexes keyed by table.name for pairing
-        $addByTableAndName = [];
-        foreach ($addIndexes as $tableName => $indexes) {
-            foreach ($indexes as $entry) {
-                $addByTableAndName[$tableName . '.' . $entry['name']] = $entry;
-            }
-        }
-
-        // Track which add-indexes have been paired with a drop (emitted as combined DDL)
-        $pairedAdds = [];
-
-        // 6. DROP INDEXes (destructive — must run before ADD to avoid duplicate key names)
-        foreach ($dropIndexes as $tableName => $indexNames) {
-            foreach ($indexNames as $indexName) {
-                $key = $tableName . '.' . $indexName;
-                $q = $this->quoteChar();
-
-                if (isset($addByTableAndName[$key])) {
-                    // Same index name is being dropped and re-added → combine into one statement
-                    $entry = $addByTableAndName[$key];
-                    $index = $entry['index'];
-                    // A unique key widened under its name loses nothing (SchemaDiff::markUniqueIndexWidened()).
-                    $widened = $diff->isUniqueIndexWidened($tableName, $indexName);
-
-                    if ($this->isSqlite()) {
-                        // SQLite: separate DROP and CREATE, held back together: a CREATE whose DROP is left out finds the name taken
-                        $plan->addOperation(new DdlOperation(
-                            sql: 'DROP INDEX ' . SqlIdentifier::quote($indexName, $q),
-                            type: DdlOperationType::DropIndex,
-                            tableName: $tableName,
-                            isDestructive: !$widened,
-                            description: "Drop index '{$indexName}' from '{$tableName}'",
-                        ));
-                        $plan->addOperation(new DdlOperation(
-                            sql: $this->generateAddIndex($tableName, $index, $indexName),
-                            type: DdlOperationType::AddIndex,
-                            tableName: $tableName,
-                            isDestructive: !$widened,
-                            description: "Recreate index '{$indexName}' on '{$tableName}'",
-                        ));
-                    } else {
-                        $cols = implode(', ', SqlIdentifier::quoteAll($index->columns));
-                        $type = $index->unique ? 'UNIQUE INDEX' : 'INDEX';
-                        $quotedTable = SqlIdentifier::quote($tableName);
-                        $quotedIndex = SqlIdentifier::quote($indexName);
-                        $sql = "ALTER TABLE {$quotedTable} DROP INDEX {$quotedIndex}, ADD {$type} {$quotedIndex} ({$cols})";
-
-                        $plan->addOperation(new DdlOperation(
-                            sql: $sql,
-                            type: DdlOperationType::DropIndex,
-                            tableName: $tableName,
-                            isDestructive: !$widened,
-                            description: "Recreate index '{$indexName}' on '{$tableName}'",
-                        ));
-                    }
-                    $pairedAdds[$key] = true;
-                } else {
-                    if ($this->isSqlite()) {
-                        $plan->addOperation(new DdlOperation(
-                            sql: 'DROP INDEX ' . SqlIdentifier::quote($indexName, $q),
-                            type: DdlOperationType::DropIndex,
-                            tableName: $tableName,
-                            isDestructive: true,
-                            description: "Drop index '{$indexName}' from '{$tableName}'",
-                        ));
-                    } else {
-                        $plan->addOperation(new DdlOperation(
-                            sql: 'ALTER TABLE ' . SqlIdentifier::quote($tableName)
-                                . ' DROP INDEX ' . SqlIdentifier::quote($indexName),
-                            type: DdlOperationType::DropIndex,
-                            tableName: $tableName,
-                            isDestructive: true,
-                            description: "Drop index '{$indexName}' from '{$tableName}'",
-                        ));
-                    }
-                }
-            }
-        }
-
-        // 7. ADD INDEXes (safe) — skip any that were already emitted as part of a combined statement
-        foreach ($addIndexes as $tableName => $indexes) {
-            foreach ($indexes as $entry) {
-                $key = $tableName . '.' . $entry['name'];
-                if (isset($pairedAdds[$key])) {
-                    continue;
-                }
-
-                $index = $entry['index'];
-                $name = $entry['name'];
-                $plan->addOperation(new DdlOperation(
-                    sql: $this->generateAddIndex($tableName, $index, $name),
-                    type: DdlOperationType::AddIndex,
-                    tableName: $tableName,
-                    isDestructive: false,
-                    description: "Add index '{$name}' on '{$tableName}'",
-                ));
-            }
-        }
+        (new IndexPlan($this->isSqlite()))->change($plan, $diff);
 
         // 8. DROP COLUMNs — two-phase logic (destructive)
         foreach ($diff->getDropColumns() as $tableName => $columns) {
@@ -568,24 +462,6 @@ class SyncEngine
         $ddl = $this->generateColumnDdl($col);
 
         return 'ALTER TABLE ' . SqlIdentifier::quote($tableName) . " MODIFY COLUMN {$ddl}";
-    }
-
-    /**
-     * @param \Semitexa\Orm\Domain\Model\IndexDefinition $index
-     */
-    private function generateAddIndex(string $tableName, $index, string $name): string
-    {
-        $q = $this->quoteChar();
-        $cols = implode(', ', SqlIdentifier::quoteAll($index->columns, $q));
-        $type = $index->unique ? 'UNIQUE INDEX' : 'INDEX';
-
-        if ($this->isSqlite()) {
-            return "CREATE {$type} " . SqlIdentifier::quote($name, $q)
-                . ' ON ' . SqlIdentifier::quote($tableName, $q) . " ({$cols})";
-        }
-
-        return 'ALTER TABLE ' . SqlIdentifier::quote($tableName)
-            . " ADD {$type} " . SqlIdentifier::quote($name) . " ({$cols})";
     }
 
     /**
