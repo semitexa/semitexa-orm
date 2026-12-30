@@ -118,11 +118,12 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
             $codeIndexMap[strtolower($idx->nameIn($tableName))] = $idx;
         }
 
-        // Build structural lookup: columns and uniqueness → db index, for matching by structure
+        // Build structural lookup: columns and uniqueness → db indexes, for matching by structure.
+        // Not a db index a code index of its own name claims: that one is compared by name, and taking it here dropped it twice.
         $dbByStructure = [];
-        foreach ($dbIndexMap as $dbIdx) {
+        foreach (array_diff_key($dbIndexMap, $codeIndexMap) as $dbIdx) {
             if (!$dbIdx->partial) {
-                $dbByStructure[$structure($dbIdx)] = $dbIdx;
+                $dbByStructure[$structure($dbIdx)][] = $dbIdx;
             }
         }
 
@@ -131,7 +132,8 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
         // Indexes in code — match by name first, then by structure
         foreach ($codeIndexMap as $name => $idx) {
             $dbIdx = $dbIndexMap[$name] ?? null;
-            $alike = $dbByStructure[$structure($idx)] ?? null;
+            // Each stands for one declared index: taken for two, it was dropped twice.
+            $alike = $dbIdx === null && isset($dbByStructure[$structure($idx)]) ? array_shift($dbByStructure[$structure($idx)]) : null;
 
             if ($dbIdx !== null) {
                 // The name is there — compare structure
@@ -153,10 +155,8 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                         $diff->markUniqueIndexWidened($tableName, $dbIdx->name);
                     }
                 }
-            } elseif ($alike !== null && !isset($codeIndexMap[strtolower($alike->name)])) {
+            } elseif ($alike !== null) {
                 // Same structure exists under a different name — rename (drop old + add new).
-                // Not a db index a code index of its own name claims: that one is
-                // compared by name, and taking it here dropped it twice.
                 $matchedDbNames[strtolower($alike->name)] = true;
                 if (!$idx->namedByUs) {
                     // One that a foreign key rests on stays: MySQL refuses to drop it (1553), and takes the one it made

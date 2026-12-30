@@ -54,12 +54,12 @@ class TableDefinition
                 continue;
             }
 
-            // A true duplicate (same columns AND same uniqueness) is dropped.
+            // A true duplicate (same columns, in any letters, AND same uniqueness) is dropped.
             // A name collision between differently-defined indexes is NOT a
             // duplicate — silently discarding it would drop a uniqueness
             // constraint or a distinct index and emit an incorrect schema.
             // Fail loudly so the schema author resolves the naming conflict.
-            if ($existing->columns === $index->columns && $existing->unique === $index->unique) {
+            if (array_map(strtolower(...), $existing->columns) === array_map(strtolower(...), $index->columns) && $existing->unique === $index->unique) {
                 return;
             }
 

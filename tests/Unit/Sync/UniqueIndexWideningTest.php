@@ -256,6 +256,28 @@ final class UniqueIndexWideningTest extends TestCase
         self::assertSame(['uniq_node'], array_column($diff->getAddIndexes()['nodes'], 'name'));
     }
 
+    /** Two that are declared were both taken for the one that is there: SQLite stopped at the second DROP of it (review, orm#173). */
+    #[Test]
+    public function an_index_that_is_there_stands_for_one_declared(): void
+    {
+        [$one, $two] = [new IndexDefinition(['a'], false, 'idx_one'), new IndexDefinition(['a'], false, 'idx_two')];
+        $ours = new IndexDefinition(['a'], false, 'idx_nodes_a', namedByUs: true);
+        $there = static fn (string ...$names): array => array_map(static fn (string $name): DbIndexState => new DbIndexState($name, ['A'], false), $names);
+        $changes = static function (array $declared, array $there): array {
+            $diff = new SchemaDiff();
+            (new FkAwareComparatorStub([]))->runCompareIndexes('nodes', $declared, $there, $diff);
+
+            return [$diff->getDropIndexes()['nodes'] ?? [], array_column($diff->getAddIndexes()['nodes'] ?? [], 'name')];
+        };
+
+        self::assertSame([['old_idx'], ['idx_one', 'idx_two']], $changes([$one, $two], $there('old_idx')));
+        self::assertSame([['old_idx', 'older_idx'], ['idx_one', 'idx_two']], $changes([$one, $two], $there('old_idx', 'older_idx')));
+        self::assertSame([[], ['idx_two']], $changes([$ours, $two], $there('old_idx')), 'the framework\'s own keeps the one that is there, and the other is made');
+        self::assertSame([[], []], $changes([$ours, $two], $there('old_idx', 'idx_two')), 'so the next sync has nothing to do');
+        // One that is made anew under its own name needs no other, and leaves it to the next.
+        self::assertSame([['idx_one'], ['idx_one']], $changes([$one, $ours], [new DbIndexState('idx_one', ['b'], false), ...$there('old_idx')]));
+    }
+
     /** A name may have a comma in it: joined by one, the index of the column "a,b" read as that of a and b, and was left as it is. */
     #[Test]
     public function an_index_of_a_column_with_a_comma_in_its_name_is_not_that_of_two(): void
@@ -274,6 +296,7 @@ final class UniqueIndexWideningTest extends TestCase
         $table = new TableDefinition('nodes');
         $table->addIndex(new IndexDefinition(['title_key'], true, 'IDX_title'));
         $table->addIndex(new IndexDefinition(['title_key'], true, 'idx_title'));
+        $table->addIndex(new IndexDefinition(['TITLE_key'], true, 'idx_title'));
         self::assertCount(1, $table->getIndexes(), 'the same one twice is one');
 
         $this->expectException(InvalidIndexDeclarationException::class);
