@@ -18,6 +18,7 @@ use Semitexa\Orm\Metadata\ColumnRef;
 use Semitexa\Orm\Query\Direction;
 use Semitexa\Orm\Query\ResourceModelQuery;
 use Semitexa\Orm\Tests\Fixture\Collection\CollectionPingResourceModel;
+use Swoole\Coroutine;
 
 /** LIKE and the order of text on a connection to SQLite, at the edges (tk-orm-sqlite-cyrillic). */
 final class SqliteTextTest extends TestCase
@@ -44,6 +45,10 @@ final class SqliteTextTest extends TestCase
             'a number' => ['150', "'%5%'", 1],
             'a real number' => ['1.0', "'1.0'", 1],
             'a real number with a fraction' => ['2.5', "'2._'", 1],
+            'a real number with an exponent' => ['1e-7', "'1.0e-07'", 1],
+            'and with more digits than PHP writes' => ['123456789.123456', "'%.123456'", 1],
+            'a number for a pattern' => ["'1.0e-07'", '1e-7', 1],
+            'a real number, with an escape' => ['1e-7', "'1.0e-07'", 1, '!'],
             'an empty text and an empty pattern' => ["''", "''", 1],
             'an empty text and any' => ["''", "'%'", 1],
             'an empty text and a character' => ["''", "'_'", 0],
@@ -118,18 +123,80 @@ final class SqliteTextTest extends TestCase
         UnicodeCi::like('%' . $term . $term . '%', $term . $term);
     }
 
+    /** A regular expression has room for so many classes, and a class may name forty letters, or every accent there is. */
     #[Test]
-    public function a_pattern_of_too_many_different_letters_is_refused_in_words(): void
+    public function a_pattern_has_whatever_letters_it_likes(): void
     {
+        foreach (['a', 'я', "\u{301}", '漢'] as $letter) {
+            foreach ([50, 90, 100, 500, 1500, 10_000] as $length) {
+                $written = str_repeat($letter, $length - 1);
+                self::assertTrue(UnicodeCi::like("%{$written}Ї%", "а{$written}їя"), "{$length} of {$letter}");
+                self::assertFalse(UnicodeCi::like("%{$written}Ї%", "а{$written}ія"), "{$length} of {$letter}");
+            }
+        }
+
         UnicodeCi::load();
         /** @var array<string, string> $weights */
         $weights = (new \ReflectionProperty(UnicodeCi::class, 'weights'))->getValue();
-        $letters = implode('', array_diff(array_map(strval(...), array_flip($weights)), ['%', '_']));
-        self::assertTrue(UnicodeCi::like(mb_substr($letters, 0, 1000) . '%', $letters));
+        $others = array_count_values($weights);
+        arsort($others);
+        $letters = array_diff(array_map(strval(...), array_replace($others, array_flip($weights))), ['%', '_']);
+        self::assertGreaterThan(2000, count($letters));
+        foreach ([499, count($letters)] as $count) {
+            $written = implode('', array_slice($letters, 0, $count));
+            self::assertTrue(UnicodeCi::like($written . '%', $written . '!'), "{$count} letters");
+            self::assertFalse(UnicodeCi::like($written . '%', mb_substr($written, 0, -1) . '!!'), "{$count} letters, and the last is another");
+        }
+    }
 
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessage('too many different letters for SQLite: ' . mb_strlen($letters));
-        UnicodeCi::like($letters . $letters . '%', $letters . $letters);
+    /** By classes or by letters, a pattern finds the same. */
+    #[Test]
+    public function a_long_pattern_finds_what_a_short_one_does(): void
+    {
+        foreach ([10, 2000] as $length) {
+            $long = str_repeat('Є', $length);
+            $as = str_repeat('є', $length);
+            foreach ([
+                'the same letters' => ['Ґ7é[', 'г7E['],
+                'any character' => ['_', '漢'],
+                'an accent on its own for another' => ["\u{301}", "\u{302}"],
+                'the wildcards as they are' => ['!%!_!!', '%_!'],
+                'characters with a weight that is computed' => ['漢한', '漢한'],
+            ] as $what => [$pattern, $text]) {
+                self::assertTrue(UnicodeCi::like("%{$long}{$pattern}%", "а{$as}{$text}я", '!'), "{$what}, {$length}");
+                self::assertTrue(UnicodeCi::like("{$pattern}{$long}", "{$text}{$as}", '!'), "{$what} at the beginning, {$length}");
+            }
+            foreach (['another letter' => ['Ї', 'і'], 'no accent' => ["\u{301}", 'а'], 'another computed weight' => ['漢', '한'], 'a wildcard that is escaped' => ['!_', 'а']] as $what => [$pattern, $text]) {
+                self::assertFalse(UnicodeCi::like("%{$long}{$pattern}%", "а{$as}{$text}я", '!'), "{$what}, {$length}");
+            }
+        }
+    }
+
+    /** Read piece by piece, a long text has no character cut in two: what is left of one would be another. */
+    #[Test]
+    public function a_character_where_two_pieces_of_a_text_meet_is_whole(): void
+    {
+        $accents = str_repeat("\u{301}", 1022);
+        foreach (['я', '漢', '🎉'] as $character) {
+            for ($before = 0; $before < 4; $before++) {
+                $text = str_repeat('x', $before) . $character . 'я';
+                self::assertSame(UnicodeCi::key($text), UnicodeCi::key($accents . $text), "{$before} letters, then {$character}");
+                self::assertTrue(UnicodeCi::like('%' . $text . str_repeat('Ю', 1000), $accents . $text . str_repeat('ю', 1000)), "{$before} letters, then {$character}");
+            }
+        }
+    }
+
+    /**
+     * PCRE does not compile an expression of so many classes: this took 5.7 seconds, where SQLite's own LIKE takes
+     * 0.3 and one by letters 0.02.
+     */
+    #[Test]
+    public function a_long_term_that_almost_matches_everywhere_does_not_hold_the_worker(): void
+    {
+        $text = str_repeat(str_repeat('a', 8999) . 'b', 5);
+        $started = hrtime(true);
+        self::assertFalse(UnicodeCi::like('%' . str_repeat('a', 9000) . 'b%', $text));
+        self::assertLessThan(1.0, (hrtime(true) - $started) / 1e9);
     }
 
     /** SQLite keeps whatever bytes it is given. */
@@ -138,7 +205,8 @@ final class SqliteTextTest extends TestCase
     {
         self::assertSame(1, $this->value("semitexa_text_like(CAST(x'D0BCFFD183' AS TEXT), 'М%У')"));
         self::assertSame(0, $this->value("semitexa_text_like(CAST(x'D0BCFFD183' AS TEXT), 'М?У')"), 'a broken byte is no question mark');
-        self::assertIsString($this->value("semitexa_text_order(CAST(x'D0BCFFD183' AS TEXT))"));
+        self::assertSame(UnicodeCi::key("м\u{FFFD}у"), $this->value("semitexa_text_order(CAST(x'D0BCFFD183' AS TEXT))"));
+        self::assertNotSame(UnicodeCi::key('му'), UnicodeCi::key("м\xFFу"));
         self::assertSame(ord('?'), mb_substitute_character(), 'and the setting of the process is what it was');
     }
 
@@ -185,21 +253,18 @@ final class SqliteTextTest extends TestCase
         self::assertLessThan(0, strcmp(UnicodeCi::key("а\t"), UnicodeCi::key('а')), 'a tab is lower than the spaces a text goes on in');
     }
 
-    /** A long text is sorted by its beginning, and no character is cut in two there: what is left of one would sort as another. */
+    /** As many weights for every text, whatever its letters take in bytes and whatever stands between them. */
     #[Test]
-    public function the_beginning_a_long_text_is_sorted_by_ends_with_a_whole_character(): void
+    public function a_long_text_is_sorted_by_its_first_1024_weights(): void
     {
-        foreach (['я' => 2, '漢' => 3, '🎉' => 4] as $character => $bytes) {
-            for ($before = 0; $before < $bytes; $before++) {
-                $start = str_repeat('x', $before);
-                self::assertSame(
-                    UnicodeCi::key($start . str_repeat($character, intdiv(4096 - $before, $bytes))),
-                    UnicodeCi::key($start . str_repeat($character, 4096)),
-                    "{$before} letters, then {$character}",
-                );
-            }
+        foreach (['e', 'é', 'я', "e\u{301}"] as $letter) {
+            $text = str_repeat($letter, 1023);
+            self::assertLessThan(0, strcmp(UnicodeCi::key($text . 'а'), UnicodeCi::key($text . 'б')), $letter);
+            self::assertSame(UnicodeCi::key($text . $letter . 'а'), UnicodeCi::key($text . $letter . 'б'), $letter);
         }
-        self::assertTrue(mb_check_encoding(UnicodeCi::key(str_repeat("\x80", 5000)), 'UTF-8'), 'and one that is no text at all is cut somewhere');
+        self::assertSame(UnicodeCi::key(str_repeat('e', 5000)), UnicodeCi::key(str_repeat('É', 5000)));
+        self::assertLessThan(0, strcmp(UnicodeCi::key(str_repeat("\u{301}", 5000) . 'а'), UnicodeCi::key(str_repeat("\u{301}", 5000) . 'б')));
+        self::assertSame(UnicodeCi::key(str_repeat("\u{FFFD}", 1024)), UnicodeCi::key(str_repeat("\x80", 5000)), 'and one that is no text at all');
     }
 
     /** A worker keeps what it made of the last patterns, not of every search a visitor ever typed. */
@@ -234,12 +299,25 @@ final class SqliteTextTest extends TestCase
     public function a_transaction_has_the_functions_on_its_own_connection(): void
     {
         $file = sys_get_temp_dir() . '/semitexa-text-' . bin2hex(random_bytes(6)) . '.sqlite';
+        $seen = null;
         try {
-            $statement = (new SqliteAdapter('sqlite:' . $file))->transactionPdo()->query("SELECT semitexa_text_like('Їжак', 'їжак')");
-            self::assertSame(1, $statement === false ? null : $statement->fetchColumn());
+            Coroutine\run(static function () use ($file, &$seen): void {
+                $adapter = new SqliteAdapter('sqlite:' . $file);
+                $adapter->writeTurn()->take();
+                try {
+                    $own = $adapter->transactionPdo();
+                    $statement = $own->query("SELECT semitexa_text_like('Їжак', 'їжак')");
+                    $seen = [$own === $adapter->getPdo(), $statement === false ? null : $statement->fetchColumn()];
+                } catch (\Throwable $failure) {
+                    $seen = $failure->getMessage();
+                } finally {
+                    $adapter->writeTurn()->give();
+                }
+            });
         } finally {
             array_map(static fn (string $suffix): bool => @unlink($file . $suffix), ['', '-wal', '-shm']);
         }
+        self::assertSame([false, 1], $seen, 'a connection of its own, and the function is there');
     }
 
     #[Test]

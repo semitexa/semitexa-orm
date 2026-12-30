@@ -40,31 +40,23 @@ final class SqliteText
         return self::ORDER . "({$expression})";
     }
 
-    /** The condition `$column LIKE $pattern ESCAPE $escape`. */
+    /** The condition `$column LIKE $pattern ESCAPE $escape`. SQLite writes a number out, as for its own LIKE: 1.0e-07, where PHP has 1.0E-7. */
     public static function liked(string $column, string $pattern, string $escape): string
     {
         return match (true) {
-            $escape === '' => self::LIKE . "({$column}, {$pattern})",
-            preg_match('/\A[!-&(-~]\z/', $escape) === 1 => self::LIKE . "({$column}, {$pattern}, '{$escape}')",
+            $escape === '' => self::LIKE . "(CAST({$column} AS TEXT), CAST({$pattern} AS TEXT))",
+            preg_match('/\A[!-&(-~]\z/', $escape) === 1 => self::LIKE . "(CAST({$column} AS TEXT), CAST({$pattern} AS TEXT), '{$escape}')",
             default => throw new \InvalidArgumentException('The escape character of a LIKE is one printable ASCII character and no quote.'),
         };
     }
 
-    private static function like(mixed $text, mixed $pattern, string $escape = ''): ?int
+    private static function like(?string $text, ?string $pattern, string $escape = ''): ?int
     {
-        return $text === null || $pattern === null ? null : (int) UnicodeCi::like(self::text($pattern), self::text($text), $escape);
+        return $text === null || $pattern === null ? null : (int) UnicodeCi::like($pattern, $text, $escape);
     }
 
     private static function order(mixed $value): mixed
     {
         return is_string($value) ? UnicodeCi::key($value) : $value;
-    }
-
-    /** A number as SQLite writes it: 1.0, where PHP writes 1. */
-    private static function text(mixed $value): string
-    {
-        $text = is_scalar($value) ? (string) $value : '';
-
-        return is_float($value) && ctype_digit(ltrim($text, '-')) ? $text . '.0' : $text;
     }
 }

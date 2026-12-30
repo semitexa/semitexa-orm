@@ -14,22 +14,32 @@ use Semitexa\Core\Attribute\WorkerState;
  * The letters are a file made from MySQL's own answers, not ext-intl: ICU orders by a later version
  * of the algorithm, by a language, and by the version installed.
  *
- * @phpstan-type Search array{shortest: int, start: ?string, middle: list<string>, end: ?string, endLength: int}
+ * @phpstan-type Search array{shortest: int, sign: ?string, start: ?string, middle: list<string>, end: ?string, endLength: int}
  */
 final class UnicodeCi
 {
     private const FILE = __DIR__ . '/../../resources/utf8mb4_unicode_ci.txt';
 
-    /** More than MySQL looks at: the first 1024 bytes of the weights (max_sort_length), 512 letters. */
-    private const SORTED_BYTES = 4096;
+    /** Weights a text is sorted by. MySQL looks at 512 of them: 1024 bytes (max_sort_length). */
+    private const SORTED = 1024;
+
+    /** Bytes of a text that are read at a time. */
+    private const BLOCK = 2048;
 
     private const KEPT_PATTERNS = 64;
 
     /** Characters of a pattern: a regular expression has room for 64 KB. SQLite's own LIKE stops at 50,000 bytes. */
     private const LONGEST_PATTERN = 10_000;
 
-    /** Characters of a regular expression that names no class. */
-    private const WRITTEN_OUT = 8_000;
+    /**
+     * Characters of a regular expression made of classes: some 30 of the letter `a`, which has the most others,
+     * and 400 of `я`. PCRE leaves a much larger one uncompiled, and one row took seconds. {@see letters()}
+     * costs a row its length instead, and next to nothing for the pattern.
+     */
+    private const BY_CLASSES = 10_000;
+
+    /** Characters of a longer pattern that a text has to hold before it is read by letters: few of the others do. */
+    private const SIGN = 20;
 
     /** @var array<string, string> character => its weights, as written() writes them */
     #[WorkerState('The letters of the collation, read once from a file of the package: they never change and say nothing of a request.')]
@@ -42,6 +52,10 @@ final class UnicodeCi
     /** @var array<string, string> weights => all the characters that have them, as a class of a regular expression */
     #[WorkerState('Made from the same file, one for each letter some pattern had: as many as the file has weights at most.')]
     private static array $classes = [];
+
+    /** @var array<string, int|string> weights => one of the characters that have them */
+    #[WorkerState('The same file the other way round, made at the first long pattern.')]
+    private static array $letters = [];
 
     /** @var array<string, Search> LIKE pattern => what is looked for, piece by piece */
     #[WorkerState('Regular expressions made from LIKE patterns, a pure function of the pattern, KEPT_PATTERNS at most; matched against, never listed.')]
@@ -56,9 +70,14 @@ final class UnicodeCi
         self::load();
         $weights = self::$weights;
         $key = '';
-        foreach (mb_str_split(self::valid(self::beginning($text)), 1, 'UTF-8') as $character) {
-            $key .= $weights[$character] ?? self::weightInARun(mb_ord($character, 'UTF-8'));
+        for ($at = 0, $length = strlen($text); $at < $length && mb_strlen($key, 'UTF-8') < self::SORTED; $at += strlen($block)) {
+            $block = self::block($text, $at);
+            foreach (mb_str_split(self::valid($block), 1, 'UTF-8') as $character) {
+                $key .= $weights[$character] ?? self::weightInARun(mb_ord($character, 'UTF-8'));
+            }
         }
+        // Of the weights, not of the text: accents on their own have none, and `é` is two bytes where `e` is one.
+        $key = mb_substr($key, 0, self::SORTED, 'UTF-8');
 
         // Spaces at the end do not count, and a shorter text goes on in spaces (PAD SPACE): `a` and a
         // tab sorts before `a`. Not so when a space stands before that tab: `a`, a space and a tab is
@@ -75,9 +94,9 @@ final class UnicodeCi
      * Whether $text LIKE $pattern, one character against one character, as MySQL does: `г` finds `ґ`,
      * but `ss` does not find `ß`, which `=` takes for the same.
      *
-     * What stands between two `%` is looked for once, from the left, and never again: the leftmost
-     * place leaves the most text for the rest. The end is looked at from the end. So a long text
-     * costs its length, whatever the pattern.
+     * What stands between two `%` is looked for from the left, and once found never again: the
+     * leftmost place leaves the most text for the rest. Every place may be tried for it, so a text
+     * costs its length by that of the longest such piece at worst. The end is looked at from the end.
      */
     public static function like(string $pattern, string $text, string $escape = ''): bool
     {
@@ -94,6 +113,13 @@ final class UnicodeCi
         }
         $text = self::valid($text);
         $at = 0;
+        if ($search['sign'] !== null) {
+            if (!self::matches($search['sign'], $text, $at)) {
+                return false;
+            }
+            $text = self::letters($text);
+            $at = 0;
+        }
         if ($search['start'] !== null) {
             if (!self::matches($search['start'], $text, $at)) {
                 return false;
@@ -132,19 +158,45 @@ final class UnicodeCi
         return true;
     }
 
-    /** What of a text is sorted by, without a character cut in two. By hand: the polyfill of mbstring has no mb_strcut(). */
-    private static function beginning(string $text): string
+    /** The next bytes of a text, without a character cut in two. By hand: the polyfill of mbstring has no mb_strcut(). */
+    private static function block(string $text, int $at): string
     {
-        $end = self::SORTED_BYTES;
-        if (strlen($text) <= $end) {
-            return $text;
+        $length = self::BLOCK;
+        if (strlen($text) - $at <= $length) {
+            return substr($text, $at);
         }
         // A byte 10xxxxxx goes on with a character, which is four of them at most.
-        while ($end > self::SORTED_BYTES - 3 && (ord($text[$end]) & 0xC0) === 0x80) {
-            $end--;
+        while ($length > self::BLOCK - 3 && (ord($text[$at + $length]) & 0xC0) === 0x80) {
+            $length--;
         }
 
-        return substr($text, 0, $end);
+        return substr($text, $at, $length);
+    }
+
+    /** The text with one character for all that are the same letter: in it a long pattern is looked for as it is written. */
+    private static function letters(string $text): string
+    {
+        $letters = '';
+        for ($at = 0, $length = strlen($text); $at < $length; $at += strlen($block)) {
+            $block = self::block($text, $at);
+            foreach (mb_str_split($block, 1, 'UTF-8') as $character) {
+                $letters .= self::letter($character);
+            }
+        }
+
+        return $letters;
+    }
+
+    /** As {@see oneOf()}: a character with a computed weight stands for itself, one the collation does not see for all of those. */
+    private static function letter(string $character): string
+    {
+        $weight = self::$weights[$character] ?? null;
+        if ($weight === null) {
+            return self::weightInARun(mb_ord($character, 'UTF-8')) === '' ? "\0" : $character;
+        }
+        self::$letters = self::$letters === [] ? array_flip(array_reverse(self::$weights, true)) : self::$letters;
+
+        return (string) self::$letters[$weight];
     }
 
     /** $text with each piece that is no UTF-8 as the character that stands for one, U+FFFD. */
@@ -194,49 +246,44 @@ final class UnicodeCi
             if ($isEscaped && $i + 1 < $count) {
                 $character = $characters[++$i];
             }
-            $pieces[$at][] = $character === '_' && !$isEscaped ? '.' : self::oneOf($character);
+            $pieces[$at][] = $character === '_' && !$isEscaped ? null : $character;
         }
         $shortest = array_sum(array_map(count(...), $pieces));
         if ($shortest > self::LONGEST_PATTERN) {
-            return ['shortest' => $shortest, 'start' => null, 'middle' => [], 'end' => null, 'endLength' => 0];
+            return ['shortest' => $shortest, 'sign' => null, 'start' => null, 'middle' => [], 'end' => null, 'endLength' => 0];
+        }
+        $written = array_map(static fn (array $piece): string => self::expression($piece, self::oneOf(...)), $pieces);
+        $sign = null;
+        if (strlen(implode('', $written)) > self::BY_CLASSES) {
+            $longest = [];
+            foreach ($pieces as $piece) {
+                $longest = count($piece) > count($longest) ? $piece : $longest;
+            }
+            $sign = '~' . self::expression(array_slice($longest, 0, self::SIGN), self::oneOf(...)) . '~su';
+            $byLetter = static fn (string $character): string => preg_quote(self::letter($character), '~');
+            $written = array_map(static fn (array $piece): string => self::expression($piece, $byLetter), $pieces);
         }
         if ($at === 0) {
-            return ['shortest' => $shortest, 'start' => self::expression('\A', $pieces[0], '\z'), 'middle' => [], 'end' => null, 'endLength' => 0];
+            return ['shortest' => $shortest, 'sign' => $sign, 'start' => "~\\A{$written[0]}\\z~su", 'middle' => [], 'end' => null, 'endLength' => 0];
         }
 
         return [
             'shortest' => $shortest,
-            'start' => $pieces[0] === [] ? null : self::expression('\A', $pieces[0]),
-            'middle' => array_map(static fn (array $piece): string => self::expression('', $piece), array_values(array_filter(array_slice($pieces, 1, -1)))),
-            'end' => $pieces[$at] === [] ? null : self::expression('\G', $pieces[$at], '\z'),
+            'sign' => $sign,
+            'start' => $pieces[0] === [] ? null : "~\\A{$written[0]}~su",
+            'middle' => array_map(static fn (string $piece): string => "~{$piece}~su", array_values(array_filter(array_slice($written, 1, -1), static fn (string $piece): bool => $piece !== ''))),
+            'end' => $pieces[$at] === [] ? null : "~\\G{$written[$at]}\\z~su",
             'endLength' => count($pieces[$at]),
         ];
     }
 
     /**
-     * The classes in a row. In a long one each is written once and named by its number after that,
-     * which is five times slower and takes little room: some letters have forty others.
-     *
-     * @param list<string> $classes
+     * @param list<?string> $piece the characters between two `%`, null for `_`
+     * @param callable(string): string $one
      */
-    private static function expression(string $before, array $classes, string $after = ''): string
+    private static function expression(array $piece, callable $one): string
     {
-        $piece = implode('', $classes);
-        if (strlen($piece) <= self::WRITTEN_OUT) {
-            return "~{$before}{$piece}{$after}~su";
-        }
-        $numbers = [];
-        $piece = '';
-        foreach ($classes as $class) {
-            $piece .= $class[0] === '[' ? '(?' . ($numbers[$class] ??= count($numbers) + 1) . ')' : $class;
-        }
-        $defined = implode('', array_map(static fn (string $class): string => "({$class})", array_keys($numbers)));
-        $expression = "~(?(DEFINE){$defined}){$before}{$piece}{$after}~su";
-        if (@preg_match($expression, '') === false) {
-            throw new \InvalidArgumentException('A pattern of LIKE has too many different letters for SQLite: ' . count($numbers) . '.');
-        }
-
-        return $expression;
+        return implode('', array_map(static fn (?string $character): string => $character === null ? '.' : $one($character), $piece));
     }
 
     /**

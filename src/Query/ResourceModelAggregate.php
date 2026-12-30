@@ -86,12 +86,11 @@ final class ResourceModelAggregate
     {
         $this->assertOwnColumn($column);
         $quoted = SqlIdentifier::quote($column->columnName);
-        // The NULL flag is selected, and the order names only selected aliases:
-        // with DISTINCT, PostgreSQL refuses an ORDER BY expression that is not
-        // in the select list. It is a function of the column, so the pairs are
-        // exactly the distinct values.
+        // Sorted from outside: with DISTINCT, PostgreSQL refuses an ORDER BY
+        // expression that is not in the select list, and beside the columns of
+        // the table an alias inside a function is the column of that name.
         $sql = sprintf(
-            'SELECT DISTINCT %1$s AS __v, CASE WHEN %1$s IS NULL THEN 1 ELSE 0 END AS __n FROM %2$s%3$s ORDER BY __n ASC, %4$s',
+            'SELECT __v FROM (SELECT DISTINCT %1$s AS __v FROM %2$s%3$s) AS __d ORDER BY CASE WHEN __v IS NULL THEN 1 ELSE 0 END ASC, %4$s',
             $quoted,
             SqlIdentifier::quote($this->tableName),
             $this->whereSql,

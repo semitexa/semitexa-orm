@@ -206,6 +206,7 @@ final class TextIsReadAlikeOnBothDatabasesTest extends TestCase
     {
         $this->given($driver);
         $whole = self::names($this->query()->orderBy(self::column('name'), Direction::Asc)->orderBy(self::column('id'), Direction::Asc)->fetchAll());
+        self::assertCount(26, $whole);
 
         $numbered = [];
         for ($page = 1; $page <= 7; $page++) {
