@@ -19,12 +19,12 @@ use Semitexa\Orm\Domain\Model\TableDefinition;
 final class FkAwareComparatorStub extends AbstractSchemaComparator
 {
     /**
-     * @param array<string, bool> $fkIndexNames
+     * @param array<string, bool> $fkIndexNames "table.index" a foreign key rests on, now and when the sync is done
      * @param array<string, true> $referencedColumns "table.column" a foreign key in the database points at
      */
     public function __construct(array $fkIndexNames, array $referencedColumns = [])
     {
-        $this->fkIndexNames = $fkIndexNames;
+        $this->fkIndexNames = $this->indexesThatStay = $fkIndexNames;
         $this->referencedColumns = $referencedColumns;
     }
 

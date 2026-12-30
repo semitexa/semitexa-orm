@@ -269,7 +269,8 @@ final class SchemaSyncRoundTripTest extends TestCase
                 KEY idx_parent (parent_id), CONSTRAINT fk_sync_rt_orders_parent_id FOREIGN KEY (parent_id) REFERENCES sync_rt_orders (id))');
             $this->apply($orm, 'mysql', SyncRoundTripCounted::class);
             $database->execute("INSERT INTO sync_rt_orders (note) VALUES ('no parent')");
-            self::assertSame(['drop column parent_id'], $this->describe($this->diff($orm, 'mysql', SyncRoundTripCounted::class)), 'marked, and still there');
+            // verify:accept-test-change the index of a key that goes is dropped in the sync of the key: here it waits for the flag with it
+            self::assertSame(['drop column parent_id', 'drop index idx_parent'], $this->describe($this->diff($orm, 'mysql', SyncRoundTripCounted::class)), 'marked, and still there');
 
             $this->apply($orm, 'mysql', SyncRoundTripCounted::class, allowDestructive: true);
             self::assertSame([], $orm->getSyncEngine()->buildPlan($this->diff($orm, 'mysql', SyncRoundTripCounted::class))->getOperations());

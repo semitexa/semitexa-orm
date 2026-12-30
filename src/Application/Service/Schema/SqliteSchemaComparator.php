@@ -54,7 +54,7 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
         $diff = new SchemaDiff();
         $newTables = [];
 
-        $this->fkIndexNames = $this->readFkIndexNames();
+        $this->fkIndexNames = $this->indexesThatStay = $this->readFkIndexNames();
         $this->referencedColumns = [];
         $dbFks = $this->readDbForeignKeys();
 

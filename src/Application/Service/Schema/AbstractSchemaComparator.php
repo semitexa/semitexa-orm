@@ -33,20 +33,28 @@ use Semitexa\Orm\Domain\Model\TableDefinition;
 abstract class AbstractSchemaComparator implements SchemaComparatorInterface
 {
     /**
-     * Index names the live schema needs kept because a foreign key depends on
-     * them, keyed "table.index".
+     * Indexes a foreign key of the live schema depends on, keyed "table.index".
      *
-     * Declared here, not on the subclasses, because {@see compareIndexes()}
-     * reads it — and a `private` copy on each subclass would be invisible from
-     * this class. PHP does not complain about that: `isset()` on a parent's view
-     * of a child's private property is simply FALSE, so the guard below would
-     * quietly stop protecting anything and the first migration to drop an
-     * FK-backing index would fail with MySQL error 1553. Each subclass fills it
-     * during compare() from its own readFkIndexNames().
+     * This list and the next are declared here, not on the subclasses, because
+     * {@see compareIndexes()} reads them — and a `private` copy on each subclass
+     * would be invisible from this class. PHP does not complain about that:
+     * `isset()` on a parent's view of a child's private property is simply
+     * FALSE, so the guards below would quietly stop protecting anything and the
+     * first migration to drop an FK-backing index would fail with MySQL error
+     * 1553. Each subclass fills them during compare().
      *
      * @var array<string, bool>
      */
     protected array $fkIndexNames = [];
+
+    /**
+     * "table.index" of those a key rests on when this sync is done: they stay. One under a key that goes is not here, and
+     * one under a key to come is. Until the sync is done the others may still be in use, so nothing that may run without
+     * --allow-destructive goes by this list.
+     *
+     * @var array<string, bool>
+     */
+    protected array $indexesThatStay = [];
 
     /**
      * "table.column" of every column a foreign key in the database points at.
@@ -161,8 +169,8 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
                 if (!$idx->namedByUs) {
                     // One that a foreign key rests on stays: MySQL refuses to drop it (1553), and takes the one it made
                     // for the key away by itself when the declared one is there.
-                    if (!$this->refusesToDropTheIndexOfAKey() || !isset($this->fkIndexNames[$tableName . '.' . $alike->name])) {
-                        $diff->addDropIndex($tableName, $alike->name);
+                    if (!$this->refusesToDropTheIndexOfAKey() || $this->mayGo($tableName, $alike)) {
+                        $this->drop($diff, $tableName, $alike);
                     }
                     $diff->addAddIndex($tableName, $idx, $idx->nameIn($tableName));
                 }
@@ -175,9 +183,23 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
         // Indexes in DB that were not matched by any code index → DROP
         // But never drop indexes required by FK constraints (MySQL error 1553)
         foreach ($dbIndexMap as $name => $dbIdx) {
-            if (!isset($matchedDbNames[$name]) && !isset($this->fkIndexNames[$tableName . '.' . $dbIdx->name])) {
-                $diff->addDropIndex($tableName, $dbIdx->name);
+            if (!isset($matchedDbNames[$name]) && $this->mayGo($tableName, $dbIdx)) {
+                $this->drop($diff, $tableName, $dbIdx);
             }
+        }
+    }
+
+    private function mayGo(string $tableName, DbIndexState $index): bool
+    {
+        return !isset($this->indexesThatStay[$tableName . '.' . $index->name]);
+    }
+
+    private function drop(SchemaDiff $diff, string $tableName, DbIndexState $index): void
+    {
+        $diff->addDropIndex($tableName, $index->name);
+        // MySQL makes no unique one for a key. One that another table points at may need the added one to be there first.
+        if ($this->refusesToDropTheIndexOfAKey() && !$index->unique && !$this->anyReferenced($tableName, $index->columns)) {
+            $diff->markIndexMadeForAKey($tableName, $index->name);
         }
     }
 
@@ -329,7 +351,7 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
     }
 
     /** @param array<string> $columns */
-    private function anyReferenced(string $tableName, array $columns): bool
+    protected function anyReferenced(string $tableName, array $columns): bool
     {
         foreach ($columns as $column) {
             if (isset($this->referencedColumns[strtolower($tableName . '.' . $column)])) {

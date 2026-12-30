@@ -12,6 +12,10 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 ### Fixed
 - On SQLite a search did not find a word written in another case unless it was in Latin letters: `музей` missed `Музей`. An order by text put Є, І, Ї and Ґ outside the alphabet. `whereLike()`, `whereNotLike()`, `whereAnyLike()` and `orderBy()` answer there as on MySQL now, on databases that exist too; so a search for `г` also finds `ґ`, and `e` finds `é`. An update and a delete with `whereLike()` change those rows as well. A pattern of your own with `\%` or `\_` is still understood by MySQL alone: `LikePattern` escapes for both. The database file stays as it is, and `LIKE` in raw SQL is SQLite's own. **Check** long lists on SQLite sorted by a text column: the index no longer gives their order, so a page of 5,000 rows takes about 30 ms and of 50,000 rows about 230 ms. `=`, `whereIn()`, unique indexes and groups still tell the case apart on SQLite.
+- On MySQL `orm:sync --allow-destructive` stopped with "1553 Cannot drop index" when an index that a foreign key rests on was given other columns, though another declared index was to serve the key: that one is made first now. An index that takes the name of another in other letters (`IDX_x`, `idx_x`) replaces it.
+- On MySQL one `orm:sync --allow-destructive` drops a foreign key that is no longer declared and the index it rested on. The index took a second sync.
+- On MySQL `orm:sync --allow-destructive` stopped with "1553 Cannot drop index", each time, at an undeclared unique index that a foreign key of a table it leaves alone points at. It leaves that index now and does the rest.
+- On MySQL `orm:sync --allow-destructive` stopped once with "1553 Cannot drop index" or "1091 Can't DROP" where a new foreign key was declared for a column that had an undeclared index already. The key takes that index.
 
 ## 2026.12.30.0435 — 2026-12-30
 

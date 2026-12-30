@@ -30,6 +30,9 @@ class SchemaDiff
     /** @var array<string, true> "table.index" of unique indexes recreated with a superset of their columns */
     private array $widenedUniqueIndexes = [];
 
+    /** @var array<string, true> "table.index" */
+    private array $indexesMadeForAKey = [];
+
     /** @var ForeignKeyDefinition[] FK constraints to add */
     private array $addForeignKeys = [];
 
@@ -105,6 +108,21 @@ class SchemaDiff
     public function isUniqueIndexWidened(string $tableName, string $indexName): bool
     {
         return isset($this->widenedUniqueIndexes[$tableName . '.' . $indexName]);
+    }
+
+    /**
+     * MySQL may have made this index by itself, for a key that goes in the same sync or went before: the catalogue does
+     * not say. Such a one it takes away by itself again when an index that begins with its columns is added, also with
+     * the key long gone; a DROP after that finds nothing (1091). So it is dropped before any is added.
+     */
+    public function markIndexMadeForAKey(string $tableName, string $indexName): void
+    {
+        $this->indexesMadeForAKey[$tableName . '.' . $indexName] = true;
+    }
+
+    public function isIndexMadeForAKey(string $tableName, string $indexName): bool
+    {
+        return isset($this->indexesMadeForAKey[$tableName . '.' . $indexName]);
     }
 
     public function addForeignKey(ForeignKeyDefinition $fk): void

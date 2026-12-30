@@ -20,11 +20,12 @@ use Semitexa\Core\Attribute\Capability;
 #[Capability(
     id: 'orm.persistence',
     summary: 'Attribute-driven persistence: tables, relations and queries derived from the domain model itself.',
-    useWhen: 'Anything outlives the request - entities, relations, or a schema that has to keep up with the code.',
+    useWhen: 'Anything outlives the request: records you store in a table of the database, relations between them, a schema that has to keep up with the code.',
     avoidWhen: 'A single throwaway read against an existing table. A one-line query needs no mapping layer.',
     replaces: [
         'hand-written PDO queries plus a bespoke row-to-object mapper',
         'a migration file written by hand for every column added to a model',
+        'records of one kind kept as JSON in a setting or a cache entry',
     ],
     usage: <<<'USAGE'
         // The table is declared on the class, and bin/semitexa orm:sync creates or alters it.
