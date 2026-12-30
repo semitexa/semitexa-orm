@@ -141,6 +141,40 @@ final class DatabaseQueueTransportSqliteTest extends TestCase
         self::assertStringContainsString('boom', (string) ($row['last_error'] ?? ''));
     }
 
+    /**
+     * The sweep of another consumer failed the message while its last attempt still ran, past the
+     * lease; the attempt then ended in an error, and that is what the dead letter has to say.
+     */
+    #[Test]
+    public function a_last_attempt_that_fails_after_its_lease_ran_out_leaves_its_own_error(): void
+    {
+        $this->transport->publish('jobs', 'a');
+        $this->orm->getAdapter()->execute('UPDATE queue_messages SET max_attempts = 1');
+
+        $this->transport->consumeOne('jobs', function (): void {
+            $this->sweptByAnotherConsumer();
+
+            throw new \RuntimeException('boom');
+        });
+
+        self::assertSame(['failed'], array_column($this->rows(), 'status'));
+        self::assertStringContainsString('boom', (string) $this->rows()[0]['last_error']);
+
+        // An attempt that is not the last one has nothing to say about a message it lost.
+        $this->orm->getAdapter()->execute("UPDATE queue_messages SET status = 'queued', attempt_count = 0, max_attempts = 5");
+        $this->transport->consumeOne('jobs', function (): void {
+            $this->sweptByAnotherConsumer();
+
+            throw new \RuntimeException('late');
+        });
+        self::assertSame('Its lease ran out.', $this->rows()[0]['last_error']);
+    }
+
+    private function sweptByAnotherConsumer(): void
+    {
+        $this->orm->getAdapter()->execute("UPDATE queue_messages SET status = 'failed', lease_owner = NULL, lease_expires_at = NULL, last_error = 'Its lease ran out.'");
+    }
+
     /** @return array<int, array<string, mixed>> */
     private function rows(): array
     {

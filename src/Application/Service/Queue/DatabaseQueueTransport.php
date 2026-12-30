@@ -406,15 +406,16 @@ final class DatabaseQueueTransport implements DelayedQueueTransportInterface, Qu
         $retryIn = $exhausted ? null : min($this->leaseSeconds(), 5 * (2 ** min(10, $attempt - 1)));
         // Only while this consumer still holds the lease: a consumer that ran
         // past it set back to queued a row another consumer was working on.
+        // Or a last attempt that ran past its lease and was failed by the sweep
+        // meanwhile: its real error replaces "lease ran out". Written only then,
+        // not asked of the database as `:exhausted = 1`: SQLite is given a value
+        // as text, which is no number to it, and it kept "lease ran out".
         return $this->adapter()->execute(
             'UPDATE queue_messages
              SET status = :status, lease_owner = NULL, lease_expires_at = NULL, last_error = :last_error, queued_at = ' . ($retryIn === null ? 'queued_at' : $this->sqlNow($retryIn)) . '
-             WHERE id = UNHEX(:id) AND (lease_owner = :owner OR (:exhausted_too = 1 AND status = \'failed\' AND lease_owner IS NULL))',
+             WHERE id = UNHEX(:id) AND (lease_owner = :owner' . ($exhausted ? ' OR (status = \'failed\' AND lease_owner IS NULL)' : '') . ')',
             [
                 'owner' => $this->consumerId(),
-                // A last attempt that ran past its lease was failed by the
-                // sweep meanwhile: its real error replaces "lease ran out".
-                'exhausted_too' => $exhausted ? 1 : 0,
                 'status' => $exhausted ? 'failed' : 'queued',
                 // The column is VARCHAR(512): characters, and of UTF-8 only.
                 'last_error' => Str::clip($e::class . ': ' . $e->getMessage(), 512),
