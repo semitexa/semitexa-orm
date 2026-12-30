@@ -106,73 +106,86 @@ abstract class AbstractSchemaComparator implements SchemaComparatorInterface
      */
     protected function compareIndexes(string $tableName, array $codeIndexes, array $dbIndexes, SchemaDiff $diff): void
     {
+        // A database knows an index, and a column, by its name in any case: UNIQ_node is there for uniq_node.
+        $structure = static fn (IndexDefinition|DbIndexState $idx): string => strtolower(implode("\0", $idx->columns)) . '|' . ($idx->unique ? '1' : '0'); // no name holds a null byte, and any may hold a comma
         $dbIndexMap = [];
         foreach ($dbIndexes as $idx) {
-            $dbIndexMap[$idx->name] = $idx;
+            $dbIndexMap[strtolower($idx->name)] = $idx;
         }
 
         $codeIndexMap = [];
         foreach ($codeIndexes as $idx) {
-            $codeIndexMap[$idx->nameIn($tableName)] = $idx;
+            $codeIndexMap[strtolower($idx->nameIn($tableName))] = $idx;
         }
 
-        // Build structural lookup: "columns|unique" → db index name, for matching by structure
+        // Build structural lookup: columns and uniqueness → db indexes, for matching by structure.
+        // Not a db index a code index of its own name claims: that one is compared by name, and taking it here dropped it twice.
         $dbByStructure = [];
-        foreach ($dbIndexMap as $name => $dbIdx) {
+        foreach (array_diff_key($dbIndexMap, $codeIndexMap) as $dbIdx) {
             if (!$dbIdx->partial) {
-                $dbByStructure[implode(',', $dbIdx->columns) . '|' . ($dbIdx->unique ? '1' : '0')] = $name;
+                $dbByStructure[$structure($dbIdx)][] = $dbIdx;
             }
         }
 
         $matchedDbNames = [];
 
         // Indexes in code — match by name first, then by structure
-        foreach ($codeIndexMap as $codeName => $idx) {
-            $structKey = implode(',', $idx->columns) . '|' . ($idx->unique ? '1' : '0');
+        foreach ($codeIndexMap as $name => $idx) {
+            $dbIdx = $dbIndexMap[$name] ?? null;
+            // Each stands for one declared index: taken for two, it was dropped twice.
+            $alike = $dbIdx === null && isset($dbByStructure[$structure($idx)]) ? array_shift($dbByStructure[$structure($idx)]) : null;
 
-            if (isset($dbIndexMap[$codeName])) {
-                // Exact name match — compare structure
-                $dbIdx = $dbIndexMap[$codeName];
-                $matchedDbNames[$codeName] = true;
-                if ($idx->columns !== $dbIdx->columns || $idx->unique !== $dbIdx->unique || $dbIdx->partial) {
-                    $diff->addDropIndex($tableName, $codeName);
-                    $diff->addAddIndex($tableName, $idx, $codeName);
+            if ($dbIdx !== null) {
+                // The name is there — compare structure
+                $matchedDbNames[$name] = true;
+                if ($structure($idx) !== $structure($dbIdx) || $dbIdx->partial) {
+                    $diff->addDropIndex($tableName, $dbIdx->name);
+                    $diff->addAddIndex($tableName, $idx, $dbIdx->name); // in the letters it has: one step for the plan
                     // Not when a foreign key of this table rests on the index: MySQL wants
                     // one led by the key's columns, and refuses the drop (1553) otherwise.
+                    [$declared, $kept] = [array_map(strtolower(...), $idx->columns), array_map(strtolower(...), $dbIdx->columns)];
                     if (
                         $idx->unique && $dbIdx->unique
-                        && array_diff($dbIdx->columns, $idx->columns) === []
-                        && array_diff($idx->columns, $dbIdx->columns) !== [] // gains a column: a reorder alone is not this
+                        && !$dbIdx->partial // that one let some rows repeat, and the wider key may refuse them
+                        && array_diff($kept, $declared) === []
+                        && array_diff($declared, $kept) !== [] // gains a column: a reorder alone is not this
                         && !$this->anyReferenced($tableName, $dbIdx->columns)
-                        && !isset($this->fkIndexNames[$tableName . '.' . $codeName])
+                        && !isset($this->fkIndexNames[$tableName . '.' . $dbIdx->name])
                     ) {
-                        $diff->markUniqueIndexWidened($tableName, $codeName);
+                        $diff->markUniqueIndexWidened($tableName, $dbIdx->name);
                     }
                 }
-            } elseif (isset($dbByStructure[$structKey]) && !isset($codeIndexMap[$dbByStructure[$structKey]])) {
+            } elseif ($alike !== null) {
                 // Same structure exists under a different name — rename (drop old + add new).
-                // Not a db index a code index of its own name claims: that one is
-                // compared by name, and taking it here dropped it twice.
-                $dbName = $dbByStructure[$structKey];
-                $matchedDbNames[$dbName] = true;
+                $matchedDbNames[strtolower($alike->name)] = true;
                 if (!$idx->namedByUs) {
-                    $diff->addDropIndex($tableName, $dbName);
-                    $diff->addAddIndex($tableName, $idx, $codeName);
+                    // One that a foreign key rests on stays: MySQL refuses to drop it (1553), and takes the one it made
+                    // for the key away by itself when the declared one is there.
+                    if (!$this->refusesToDropTheIndexOfAKey() || !isset($this->fkIndexNames[$tableName . '.' . $alike->name])) {
+                        $diff->addDropIndex($tableName, $alike->name);
+                    }
+                    $diff->addAddIndex($tableName, $idx, $idx->nameIn($tableName));
                 }
             } else {
                 // No match at all — new index
-                $diff->addAddIndex($tableName, $idx, $codeName);
+                $diff->addAddIndex($tableName, $idx, $idx->nameIn($tableName));
             }
         }
 
         // Indexes in DB that were not matched by any code index → DROP
         // But never drop indexes required by FK constraints (MySQL error 1553)
         foreach ($dbIndexMap as $name => $dbIdx) {
-            if (!isset($matchedDbNames[$name]) && !isset($this->fkIndexNames[$tableName . '.' . $name])) {
-                $diff->addDropIndex($tableName, $name);
+            if (!isset($matchedDbNames[$name]) && !isset($this->fkIndexNames[$tableName . '.' . $dbIdx->name])) {
+                $diff->addDropIndex($tableName, $dbIdx->name);
             }
         }
     }
+
+    protected function refusesToDropTheIndexOfAKey(): bool
+    {
+        return true;
+    }
+
     /**
      * @param string[] $columns
      */

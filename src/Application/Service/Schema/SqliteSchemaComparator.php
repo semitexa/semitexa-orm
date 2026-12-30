@@ -327,6 +327,12 @@ class SqliteSchemaComparator extends AbstractSchemaComparator
         return $fks;
     }
 
+    /** SQLite looks for no index on the referencing side. */
+    protected function refusesToDropTheIndexOfAKey(): bool
+    {
+        return false;
+    }
+
     /**
      * Read which index names are used by FK constraints.
      *

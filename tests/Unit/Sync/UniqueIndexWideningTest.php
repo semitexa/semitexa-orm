@@ -19,6 +19,7 @@ use Semitexa\Orm\Application\Service\Transaction\SingleConnectionAdapter;
 use Semitexa\Orm\Domain\Model\DbIndexState;
 use Semitexa\Orm\Domain\Model\IndexDefinition;
 use Semitexa\Orm\Domain\Model\SchemaDiff;
+use Semitexa\Orm\Exception\InvalidIndexDeclarationException;
 use Semitexa\Orm\Tests\Unit\Schema\FkAwareComparatorStub;
 
 /**
@@ -215,6 +216,92 @@ final class UniqueIndexWideningTest extends TestCase
             ],
             self::operations($sqlite->buildPlan($narrowed)->getOperations()),
         );
+    }
+
+    /** Such an index let rows outside its WHERE repeat, so the wider key may be refused: not a safe step of a deploy. */
+    #[Test]
+    public function a_partial_index_is_not_widened_but_replaced(): void
+    {
+        $code = new IndexDefinition(['tenant_id', 'title_key'], true, 'uniq_node');
+
+        self::assertTrue(self::compare($code, new DbIndexState('uniq_node', ['title_key'], true))->isUniqueIndexWidened('nodes', 'uniq_node'));
+        $diff = self::compare($code, new DbIndexState('uniq_node', ['title_key'], true, partial: true));
+        self::assertSame(['nodes' => ['uniq_node']], $diff->getDropIndexes());
+        self::assertFalse($diff->isUniqueIndexWidened('nodes', 'uniq_node'));
+    }
+
+    /** Dropped and made under two spellings, the CREATE of a sync that may drop nothing found the name taken, on MySQL too. */
+    #[Test]
+    public function an_index_whose_name_or_columns_are_written_in_other_letters_is_the_same_one(): void
+    {
+        $there = new DbIndexState('UNIQ_node', ['Tenant_id', 'title_key'], true);
+        self::assertTrue(self::compare(new IndexDefinition(['tenant_id', 'title_key'], true, 'uniq_node'), $there)->isEmpty());
+
+        $changed = self::compare(new IndexDefinition(['title_key'], true, 'uniq_node'), $there);
+        self::assertSame(
+            [['DropIndex', true, 'ALTER TABLE `nodes` DROP INDEX `UNIQ_node`, ADD UNIQUE INDEX `UNIQ_node` (`title_key`)']],
+            self::operations((new SyncEngine(self::mysql()))->buildPlan($changed)->getOperations()),
+        );
+        $wider = self::compare(new IndexDefinition(['TENANT_ID', 'title_key', 'owner_id'], true, 'uniq_node'), $there);
+        self::assertTrue($wider->isUniqueIndexWidened('nodes', 'UNIQ_node'));
+
+        // An index named by the framework keeps the name it has; one that another declares is not taken for it.
+        $older = new DbIndexState('UNIQ_Older', ['title_key'], true);
+        $diff = new SchemaDiff();
+        $comparator = new FkAwareComparatorStub([]);
+        $comparator->runCompareIndexes('nodes', [new IndexDefinition(['title_key'], true, 'uniq_nodes_title_key', namedByUs: true)], [$older], $diff);
+        self::assertTrue($diff->isEmpty());
+        $comparator->runCompareIndexes('nodes', [new IndexDefinition(['title_key'], true, 'uniq_node'), new IndexDefinition(['title_key'], true, 'Uniq_older')], [$older], $diff);
+        self::assertSame([], $diff->getDropIndexes());
+        self::assertSame(['uniq_node'], array_column($diff->getAddIndexes()['nodes'], 'name'));
+    }
+
+    /** Two that are declared were both taken for the one that is there: SQLite stopped at the second DROP of it (review, orm#173). */
+    #[Test]
+    public function an_index_that_is_there_stands_for_one_declared(): void
+    {
+        [$one, $two] = [new IndexDefinition(['a'], false, 'idx_one'), new IndexDefinition(['a'], false, 'idx_two')];
+        $ours = new IndexDefinition(['a'], false, 'idx_nodes_a', namedByUs: true);
+        $there = static fn (string ...$names): array => array_map(static fn (string $name): DbIndexState => new DbIndexState($name, ['A'], false), $names);
+        $changes = static function (array $declared, array $there): array {
+            $diff = new SchemaDiff();
+            (new FkAwareComparatorStub([]))->runCompareIndexes('nodes', $declared, $there, $diff);
+
+            return [$diff->getDropIndexes()['nodes'] ?? [], array_column($diff->getAddIndexes()['nodes'] ?? [], 'name')];
+        };
+
+        self::assertSame([['old_idx'], ['idx_one', 'idx_two']], $changes([$one, $two], $there('old_idx')));
+        self::assertSame([['old_idx', 'older_idx'], ['idx_one', 'idx_two']], $changes([$one, $two], $there('old_idx', 'older_idx')));
+        self::assertSame([[], ['idx_two']], $changes([$ours, $two], $there('old_idx')), 'the framework\'s own keeps the one that is there, and the other is made');
+        self::assertSame([[], []], $changes([$ours, $two], $there('old_idx', 'idx_two')), 'so the next sync has nothing to do');
+        // One that is made anew under its own name needs no other, and leaves it to the next.
+        self::assertSame([['idx_one'], ['idx_one']], $changes([$one, $ours], [new DbIndexState('idx_one', ['b'], false), ...$there('old_idx')]));
+    }
+
+    /** A name may have a comma in it: joined by one, the index of the column "a,b" read as that of a and b, and was left as it is. */
+    #[Test]
+    public function an_index_of_a_column_with_a_comma_in_its_name_is_not_that_of_two(): void
+    {
+        $both = new IndexDefinition(['a', 'b'], true, 'uniq_ab');
+
+        self::assertSame(['nodes' => ['uniq_ab']], self::compare($both, new DbIndexState('uniq_ab', ['a,b'], true))->getDropIndexes());
+        self::assertSame(['uniq_ab'], array_column(self::compare($both, new DbIndexState('uniq_other', ['a,b'], true))->getAddIndexes()['nodes'] ?? [], 'name'));
+        self::assertTrue(self::compare($both, new DbIndexState('uniq_ab', ['A', 'b'], true))->isEmpty());
+    }
+
+    /** The database has one name for both, so the second would take the place of the first without a word. */
+    #[Test]
+    public function two_indexes_of_a_table_whose_names_differ_in_their_letters_alone_are_refused(): void
+    {
+        $table = new TableDefinition('nodes');
+        $table->addIndex(new IndexDefinition(['title_key'], true, 'IDX_title'));
+        $table->addIndex(new IndexDefinition(['title_key'], true, 'idx_title'));
+        $table->addIndex(new IndexDefinition(['TITLE_key'], true, 'idx_title'));
+        self::assertCount(1, $table->getIndexes(), 'the same one twice is one');
+
+        $this->expectException(InvalidIndexDeclarationException::class);
+        $this->expectExceptionMessage('"idx_TITLE" is already defined');
+        $table->addIndex(new IndexDefinition(['title_key'], false, 'idx_TITLE'));
     }
 
     private static function compare(IndexDefinition $code, DbIndexState $db): SchemaDiff

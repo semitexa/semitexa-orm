@@ -14,6 +14,12 @@ next release tag. This file is machine-read by `update:changelog` and the OS
   changed, and the message names both.
 - On SQLite `orm:sync` without `--allow-destructive` stopped with "index … already exists" when an index had to be made anew under its
   own name. It leaves that index as it is and does the rest now, as on MySQL. An index with a `WHERE` or an expression is made anew too.
+- `orm:sync` takes an index whose name or columns are written in other letters (`UNIQ_x`, `uniq_x`) for the one that is there. It
+  dropped and made it anew before, and without `--allow-destructive` stopped at "already exists".
+- On MySQL `orm:sync --allow-destructive` stopped with "1553 Cannot drop index" when an `#[Index]` was declared for the column of a
+  foreign key. The declared index is made now, and the one the key rests on is left to MySQL, which takes away the one it made itself.
+- Two indexes of a table whose names differ only in their letters (`IDX_x`, `idx_x`) and that are not the same index are refused with
+  a message. The database has one name for both, and the second declaration was the only one that counted.
 
 ## 2026.12.29.1016 — 2026-12-29
 
