@@ -163,16 +163,46 @@ final class DatabaseQueueTransportSqliteTest extends TestCase
         // An attempt that is not the last one has nothing to say about a message it lost.
         $this->orm->getAdapter()->execute("UPDATE queue_messages SET status = 'queued', attempt_count = 0, max_attempts = 5");
         $this->transport->consumeOne('jobs', function (): void {
+            $this->orm->getAdapter()->execute('UPDATE queue_messages SET max_attempts = 1');
             $this->sweptByAnotherConsumer();
 
             throw new \RuntimeException('late');
         });
-        self::assertSame('Its lease ran out.', $this->rows()[0]['last_error']);
+        self::assertStringContainsString('lease ran out', (string) $this->rows()[0]['last_error']);
     }
 
-    private function sweptByAnotherConsumer(): void
+    /** The first consumer throws after the message was retried and failed again: the newer reason stays. */
+    #[Test]
+    public function a_late_error_does_not_replace_the_error_of_a_later_retry(): void
     {
-        $this->orm->getAdapter()->execute("UPDATE queue_messages SET status = 'failed', lease_owner = NULL, lease_expires_at = NULL, last_error = 'Its lease ran out.'");
+        $this->transport->publish('jobs', 'a');
+        $this->orm->getAdapter()->execute('UPDATE queue_messages SET max_attempts = 1');
+
+        $this->transport->consumeOne('jobs', function (): void {
+            $other = $this->sweptByAnotherConsumer();
+            self::assertTrue($other->retryDeadLetter('jobs', $other->deadLetters('jobs')[0]->id));
+            $other->consumeOne('jobs', static function (): void {
+                throw new \RuntimeException('of the retry');
+            });
+
+            throw new \RuntimeException('of the first attempt');
+        });
+
+        self::assertSame(['failed'], array_column($this->rows(), 'status'));
+        self::assertStringContainsString('of the retry', (string) $this->rows()[0]['last_error']);
+    }
+
+    /** The lease is over, and another consumer that finds nothing to take fails the message: the real sweep. */
+    private function sweptByAnotherConsumer(): DatabaseQueueTransport
+    {
+        $this->orm->getAdapter()->execute("UPDATE queue_messages SET lease_expires_at = datetime('now', '-1 hour')");
+        $other = new DatabaseQueueTransport();
+        (new \ReflectionProperty(DatabaseQueueTransport::class, 'orm'))->setValue($other, $this->orm);
+        self::assertFalse($other->consumeOne('jobs', static function (): void {
+        }));
+        self::assertSame(['failed'], array_column($this->rows(), 'status'));
+
+        return $other;
     }
 
     /** @return array<int, array<string, mixed>> */
