@@ -502,8 +502,8 @@ class OrmManager
         }
         $this->pool = null;
         $this->adapter = null;
-        // An explicit teardown starts over: the next getPool() makes a fresh
-        // connect attempt instead of inheriting an open circuit.
+        // An explicit teardown starts over: a pool made next has a circuit of its own. One that others
+        // still use keeps its: the server that did not answer them is the same, and the pause is short.
         $this->connectBreaker = null;
     }
 

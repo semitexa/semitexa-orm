@@ -7,6 +7,7 @@ namespace Semitexa\Orm\Tests\Unit\Adapter;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Adapter\ConnectionPool;
+use Semitexa\Orm\Tests\Support\RunsAsAWorker;
 use Swoole\Coroutine;
 
 /**
@@ -15,10 +16,12 @@ use Swoole\Coroutine;
  */
 final class ConnectionPoolAboveItsSizeTest extends TestCase
 {
+    use RunsAsAWorker;
+
     #[Test]
     public function who_holds_a_connection_waits_for_no_second_one(): void
     {
-        $this->inACoroutine(function (): void {
+        $this->inAWorker(function (): void {
             $pool = new ConnectionPool(1, static fn (): \PDO => new \PDO('sqlite::memory:'));
             $first = $pool->pop();
 
@@ -44,7 +47,7 @@ final class ConnectionPoolAboveItsSizeTest extends TestCase
     #[Test]
     public function a_free_connection_goes_before_one_above_the_size(): void
     {
-        $this->inACoroutine(function (): void {
+        $this->inAWorker(function (): void {
             $pool = new ConnectionPool(2, static fn (): \PDO => new \PDO('sqlite::memory:'));
             [$first, $second] = [$pool->pop(), $pool->pop()];
             $pool->push($second);
@@ -58,7 +61,7 @@ final class ConnectionPoolAboveItsSizeTest extends TestCase
     #[Test]
     public function one_above_the_size_left_by_a_coroutine_that_ended_takes_no_place(): void
     {
-        $this->inACoroutine(function (): void {
+        $this->inAWorker(function (): void {
             $pool = new ConnectionPool(1, static fn (): \PDO => new \PDO('sqlite::memory:'));
             $left = Coroutine::create(static function () use ($pool): void {
                 $pool->pop();
@@ -75,21 +78,5 @@ final class ConnectionPoolAboveItsSizeTest extends TestCase
     private function counted(ConnectionPool $pool): array
     {
         return array_intersect_key($pool->getStats(), ['created' => 0, 'available' => 0, 'above_size' => 0]);
-    }
-
-    /** What fails in there fails the test, not the process. */
-    private function inACoroutine(\Closure $does): void
-    {
-        $failure = null;
-        Coroutine\run(static function () use ($does, &$failure): void {
-            try {
-                $does();
-            } catch (\Throwable $e) {
-                $failure = $e;
-            }
-        });
-        if ($failure instanceof \Throwable) {
-            throw $failure;
-        }
     }
 }

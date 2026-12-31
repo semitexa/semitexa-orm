@@ -12,6 +12,7 @@ use Semitexa\Orm\Adapter\SharedConnectionPools;
 use Semitexa\Orm\Adapter\SingleConnectionPool;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
+use Semitexa\Orm\Tests\Support\RunsAsAWorker;
 use Swoole\Coroutine;
 use Swoole\Runtime;
 
@@ -21,6 +22,22 @@ use Swoole\Runtime;
  */
 final class SharedConnectionPoolsTest extends TestCase
 {
+    use RunsAsAWorker;
+
+    /** @var array<mixed> what the tests before left in this process */
+    private array $known = [];
+
+    protected function setUp(): void
+    {
+        $this->known = self::pools();
+        self::registry()->setValue(null, []);
+    }
+
+    protected function tearDown(): void
+    {
+        self::registry()->setValue(null, $this->known);
+    }
+
     #[Test]
     public function managers_that_connect_alike_have_one_pool(): void
     {
@@ -130,15 +147,13 @@ final class SharedConnectionPoolsTest extends TestCase
     public function nothing_is_kept_of_pools_that_are_gone(): void
     {
         $this->inAWorker(function (): void {
-            $known = new \ReflectionProperty(SharedConnectionPools::class, 'pools');
-            $before = (array) $known->getValue();
             foreach (['spring', 'summer', 'autumn'] as $database) {
                 $this->manager('default', ['database' => $database])->getPool();
             }
             $kept = $this->manager('default', ['database' => 'winter']);
             $kept->getPool();
 
-            self::assertCount(1, array_diff_key((array) $known->getValue(), $before));
+            self::assertCount(1, self::pools()); // verify:accept-test-change every test begins with an empty registry now, so all of it is counted
         });
     }
 
@@ -183,6 +198,17 @@ final class SharedConnectionPoolsTest extends TestCase
         self::assertSame(3, $with['options'][\PDO::ATTR_TIMEOUT] ?? null);
     }
 
+    private static function registry(): \ReflectionProperty
+    {
+        return new \ReflectionProperty(SharedConnectionPools::class, 'pools');
+    }
+
+    /** @return array<mixed> */
+    private static function pools(): array
+    {
+        return (array) self::registry()->getValue();
+    }
+
     /** @param array<string, string|int|float> $config */
     private function manager(string $name = 'default', array $config = []): OrmManager
     {
@@ -190,21 +216,5 @@ final class SharedConnectionPoolsTest extends TestCase
             config: new ConnectionConfig(...$config + ['host' => 'server.invalid', 'database' => 'shop', 'username' => 'shop', 'password' => 'a-made-up-one', 'poolSize' => 2]),
             connectionName: $name,
         );
-    }
-
-    /** What fails in there fails the test, not the process. */
-    private function inAWorker(\Closure $does): void
-    {
-        $failure = null;
-        Coroutine\run(static function () use ($does, &$failure): void {
-            try {
-                $does();
-            } catch (\Throwable $e) {
-                $failure = $e;
-            }
-        });
-        if ($failure instanceof \Throwable) {
-            throw $failure;
-        }
     }
 }
