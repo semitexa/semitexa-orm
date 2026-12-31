@@ -19,6 +19,7 @@ use Semitexa\Orm\Application\Service\Schema\IgnoredTables;
 use Semitexa\Orm\Adapter\MysqlAdapter;
 use Semitexa\Orm\Adapter\QueryRecorder;
 use Semitexa\Orm\Adapter\NullConnectionPool;
+use Semitexa\Orm\Adapter\SharedConnectionPools;
 use Semitexa\Orm\Adapter\SingleConnectionPool;
 use Semitexa\Orm\Adapter\SqliteAdapter;
 use Semitexa\Orm\Application\Service\Schema\SqliteSchemaComparator;
@@ -155,7 +156,10 @@ class OrmManager
         QueryRecorder::stop();
     }
 
-    /** A driver without a pool (SQLite) answers one that refuses pop(): the container binds it whatever the driver is. */
+    /**
+     * In a worker the managers that connect alike have one pool, so DB_POOL_SIZE is what the worker holds.
+     * A driver without a pool (SQLite) answers one that refuses pop(): the container binds it whatever the driver is.
+     */
     public function getPool(): ConnectionPoolInterface
     {
         if ($this->pool === null) {
@@ -493,7 +497,9 @@ class OrmManager
 
     public function shutdown(): void
     {
-        $this->pool?->close();
+        if ($this->pool !== null && SharedConnectionPools::leave($this, $this->pool)) {
+            $this->pool->close();
+        }
         $this->pool = null;
         $this->adapter = null;
         // An explicit teardown starts over: the next getPool() makes a fresh
@@ -656,44 +662,18 @@ class OrmManager
             Environment::syncEnvFromFiles();
         }
 
-        if ($this->config !== null) {
-            $host = $this->config->cliHost && !$this->isRunningInDocker()
-                ? $this->config->cliHost
-                : $this->config->host;
-            $port = $this->config->cliPort && !$this->isRunningInDocker()
-                ? $this->config->cliPort
-                : $this->config->port;
-            $database = $this->config->database;
-            $username = $this->config->username;
-            $password = $this->config->password;
-            $charset = $this->config->charset;
-            $poolSize = $this->config->poolSize;
-            $connectTimeout = $this->config->connectTimeout;
-            $queryTimeout = $this->config->queryTimeout;
-            $connectFailureCooldown = $this->config->connectFailureCooldown;
-        } else {
-            $host = $this->resolveDbEndpoint('HOST', '127.0.0.1');
-            $port = $this->resolveDbEndpoint('PORT', '3306');
-            $database = Environment::getEnvValue('DB_DATABASE', 'semitexa');
-            $username = Environment::getEnvValue('DB_USERNAME') ?? Environment::getEnvValue('DB_USER', 'root');
-            $password = Environment::getEnvValue('DB_PASSWORD', '');
-            $charset = Environment::getEnvValue('DB_CHARSET', 'utf8mb4');
-            $poolSize = (int) Environment::getEnvValue('DB_POOL_SIZE', '10');
-            // Via ConnectionConfig's parser: a present-but-empty
-            // DB_CONNECT_TIMEOUT returns '' (so ?? never fires) and casts to
-            // 0.0, which PDO reads as "wait forever" — silently restoring the
-            // hung-server failure the timeout exists to prevent.
-            $connectTimeout = ConnectionConfig::parseTimeoutValue(Environment::getEnvValue('DB_CONNECT_TIMEOUT'), 5.0);
-            $queryTimeout = ConnectionConfig::parseTimeoutValue(Environment::getEnvValue('DB_QUERY_TIMEOUT'), 0.0);
-            $connectFailureCooldown = ConnectionConfig::parseTimeoutValue(Environment::getEnvValue('DB_CONNECT_FAILURE_COOLDOWN'), 2.0);
-        }
+        // Read by one rule, whether the manager was given its config or not: two that connect alike have to look alike.
+        $config = $this->config ?? ConnectionConfig::fromEnvironment();
+        $inDocker = $this->isRunningInDocker();
+        $host = $config->cliHost && !$inDocker ? $config->cliHost : $config->host; // on the host the server has another address
+        $port = $config->cliPort && !$inDocker ? $config->cliPort : $config->port;
 
-        $dsn = "mysql:host={$host};port={$port};dbname={$database};charset={$charset}";
+        $dsn = "mysql:host={$host};port={$port};dbname={$config->database};charset={$config->charset}";
 
-        $options = self::pdoOptions($connectTimeout, $queryTimeout);
-        $factory = static function () use ($dsn, $username, $password, $options, $queryTimeout): \PDO {
-            $pdo = \Semitexa\Orm\Adapter\MySqlSessionTimeZone::applyTo(new \PDO($dsn, $username, $password, $options));
-            self::applyQueryTimeout($pdo, $queryTimeout);
+        $options = self::pdoOptions($config->connectTimeout, $config->queryTimeout);
+        $factory = static function () use ($dsn, $config, $options): \PDO {
+            $pdo = \Semitexa\Orm\Adapter\MySqlSessionTimeZone::applyTo(new \PDO($dsn, $config->username, $config->password, $options));
+            self::applyQueryTimeout($pdo, $config->queryTimeout);
 
             return $pdo;
         };
@@ -702,13 +682,17 @@ class OrmManager
         // connect (up to DB_CONNECT_TIMEOUT) on every request. Kept on the
         // manager so a pool swap (ensureCoroutineSafePool) keeps its state.
         $this->connectBreaker ??= new ConnectCircuitBreaker(
-            $connectFailureCooldown,
-            max($connectTimeout, 1.0) + $connectFailureCooldown,
+            $config->connectFailureCooldown,
+            max($config->connectTimeout, 1.0) + $config->connectFailureCooldown,
         );
         $factory = $this->connectBreaker->wrap($factory);
 
         if ($this->shouldUseCoroutinePool()) {
-            return new ConnectionPool($poolSize, $factory, $this->connectionName);
+            return SharedConnectionPools::join(
+                $this,
+                hash('sha256', serialize([$this->connectionName, $dsn, $config->username, $config->password, $config->poolSize, $config->connectTimeout, $config->queryTimeout, $config->connectFailureCooldown])),
+                fn (): ConnectionPool => new ConnectionPool($config->poolSize, $factory, $this->connectionName),
+            );
         }
 
         return new SingleConnectionPool($factory, $this->connectionName);
@@ -790,15 +774,6 @@ class OrmManager
         $this->seedRunner                   = null;
         $this->resourceModelRelationLoader  = null;
         $this->aggregateWriteEngine         = null;
-    }
-
-    /** When running on host (CLI), use DB_CLI_* so GUI/CLI connect to host port; inside Docker use DB_HOST/DB_PORT. */
-    /** DB_HOST or DB_PORT ($what), or its DB_CLI_ twin outside Docker when that one is set. */
-    private function resolveDbEndpoint(string $what, string $default): string
-    {
-        $cli = $this->isRunningInDocker() ? null : Environment::getEnvValue('DB_CLI_' . $what);
-
-        return $cli !== null && $cli !== '' ? $cli : (string) Environment::getEnvValue('DB_' . $what, $default);
     }
 
     private function isRunningInDocker(): bool

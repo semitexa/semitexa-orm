@@ -51,13 +51,10 @@ class ConnectionPool implements TenantSwitchingConnectionPoolInterface, Ephemera
     /**
      * How long pop() waits for a connection when the caller names no timeout.
      *
-     * The callers that matter — MysqlAdapter::executeRecorded/queryRecorded and
-     * TransactionManager::runOuter — all call pop() with no argument, so the
-     * previous default of -1 meant "park forever". That is what turned pool
-     * exhaustion into a silent hang: the request was read, no response was ever
-     * written, and every worker thread sat idle, so nothing in the logs, the
-     * process table or the socket queues said a database connection was the
-     * thing being waited on.
+     * The callers that matter (MysqlAdapter, TransactionManager::runOuter) give no
+     * timeout. Waiting forever turned an exhausted pool into a silent hang: the
+     * request was read, no response was ever written, and nothing in the logs or
+     * the process table named a database connection as what was waited on.
      *
      * A request that has waited this long for a connection is not going to be
      * saved by waiting longer; the existing RuntimeException names the pool and
@@ -177,7 +174,7 @@ class ConnectionPool implements TenantSwitchingConnectionPoolInterface, Ephemera
      * plain ints, not Atomics: they are per-worker observability, and every
      * mutation happens without a coroutine yield in between.
      *
-     * @var array{reconnects: int, discards: int, exhausted_timeouts: int, reclaimed_from_dead_coroutines: int, warmed: int}
+     * @var array{reconnects: int, discards: int, exhausted_timeouts: int, reclaimed_from_dead_coroutines: int, warmed: int, above_size: int}
      */
     private array $stats = [
         'reconnects' => 0,
@@ -185,6 +182,7 @@ class ConnectionPool implements TenantSwitchingConnectionPoolInterface, Ephemera
         'exhausted_timeouts' => 0,
         'reclaimed_from_dead_coroutines' => 0,
         'warmed' => 0,
+        'above_size' => 0,
     ];
 
     public function __construct(
@@ -328,6 +326,16 @@ class ConnectionPool implements TenantSwitchingConnectionPoolInterface, Ephemera
                 return $this->lendToCoroutine($connection);
             }
 
+            // Full. Who holds a connection of this pool already must not wait for another: with every place taken by
+            // such callers, say a transaction with a statement that goes past it, each would wait for the rest. They
+            // get one above the size, and push() does not keep it.
+            $cid = \Swoole\Coroutine::getCid();
+            if ($pool->isEmpty() && is_int($cid) && ($this->borrowedByCid[$cid] ?? []) !== []) {
+                $this->stats['above_size']++;
+
+                return $this->lendToCoroutine(($this->factory)());
+            }
+
             // Pool is full (or another coroutine won the cmpset race) — wait for
             // a returned connection. A push() wakes this instantly; the bounded
             // slice only caps how long we park before re-checking the claim path
@@ -402,22 +410,12 @@ class ConnectionPool implements TenantSwitchingConnectionPoolInterface, Ephemera
             }
         }
 
-        // Outside a coroutine `Channel->push()` fatals ("API must be called in the
-        // coroutine"). The connection cannot go back into the channel, so it is
-        // dropped (it closes on destruction) instead of crashing.
-        //
-        // Dropping it is only half the job. pop() hands out TWO kinds of
-        // connection: an un-pooled one minted directly for a non-coroutine
-        // caller, which never claimed a slot, and a real pooled one that did.
-        // A pooled connection reaches this branch whenever pop() ran inside a
-        // coroutine but push() does not — a `finally` running during coroutine
-        // teardown, a destructor, a deferred continuation. Dropping it without
-        // releasing its slot costs the pool one slot forever, and `size` of
-        // those wedge it full-but-empty: every later pop() then parks on a
-        // channel nothing will ever push to, with the worker looking idle. That
-        // is the ratcheting deadlock described above createForClaimedSlot(),
-        // reached from the other side.
-        if (! self::inCoroutine()) {
+        // Only a coroutine can put a connection back, and only one that claimed a slot has a place there. The rest is
+        // dropped and closes: one made for a caller outside a coroutine, one above the size (see pop()), and a pooled
+        // one that comes back outside a coroutine (a destructor, a `finally` of a teardown). That one gives its slot
+        // back: without that each would cost the pool a slot for good, until it is full and empty at once and every
+        // pop() waits for a push() that never comes.
+        if (! self::inCoroutine() || ! isset($this->slotHolders[$connection])) {
             $this->releaseSlotOf($connection);
 
             return;
@@ -694,7 +692,7 @@ class ConnectionPool implements TenantSwitchingConnectionPoolInterface, Ephemera
      * timeouts, coroutine-death reclaims, warm-up count. Consumed by
      * orm:status; cheap enough to call anytime.
      *
-     * @return array{size: int, created: int, available: int, reconnects: int, discards: int, exhausted_timeouts: int, reclaimed_from_dead_coroutines: int, warmed: int}
+     * @return array{size: int, created: int, available: int, reconnects: int, discards: int, exhausted_timeouts: int, reclaimed_from_dead_coroutines: int, warmed: int, above_size: int}
      */
     public function getStats(): array
     {

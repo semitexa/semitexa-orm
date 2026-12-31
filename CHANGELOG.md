@@ -5,6 +5,17 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
+## Unreleased
+
+### Changed
+- `DB_POOL_SIZE` is what a worker holds for a database (85-98 connections of four workers became 40).
+  Each store built outside the container opened a pool of its own, so a worker could hold several
+  times that many, and three applications used up the 500 of one MySQL server. The managers of a worker that connect alike
+  share one pool now. Code that holds a connection and needs a second one while the pool is used up,
+  as a transaction with a statement that goes past it, waits for nobody: it gets one above the size,
+  which is closed when it comes back.
+  If the log says "Connection pool exhausted", raise `DB_POOL_SIZE`.
+
 ## 2026.12.31.0130 — 2026-12-31
 
 ### Added

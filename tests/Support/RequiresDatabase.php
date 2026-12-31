@@ -37,7 +37,7 @@ trait RequiresDatabase
     }
 
     /**
-     * The variable OrmManager::resolveDbEndpoint() connects with, and its value.
+     * The variable a manager connects with where the tests run, and its value.
      *
      * @return array{string, ?string}
      */
