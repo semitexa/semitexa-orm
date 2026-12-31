@@ -5,7 +5,7 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.31.0130 — 2026-12-31
 
 ### Added
 - `SqlDialect::textLike()` and `textOrder()`: what raw SQL searches and sorts a text column by to get the same answers on MySQL and SQLite, for example `'ORDER BY ' . DialectResolver::for($adapter)->textOrder('name')`. A dialect of your own has to have both.
