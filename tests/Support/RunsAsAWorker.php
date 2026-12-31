@@ -15,7 +15,7 @@ trait RunsAsAWorker
     /** What fails in there fails the test, not the process. */
     private function inAWorker(\Closure $does): void
     {
-        $hooks = Runtime::getHookFlags();
+        $option = self::hookOption();
         $failure = null;
         try {
             Coroutine\run(static function () use ($does, &$failure): void {
@@ -26,12 +26,28 @@ trait RunsAsAWorker
                 }
             });
         } finally {
-            // run() leaves the hooks on, and by them a manager of a later test would take itself for a worker's.
-            Runtime::enableCoroutine($hooks);
-            Coroutine::set(['hook_flags' => $hooks ?: SWOOLE_HOOK_ALL]); // an explicit 0 would hold for every later run()
+            self::unhook($option);
         }
         if ($failure instanceof \Throwable) {
             throw $failure;
         }
+    }
+
+    /** What the next run() hooks with: null where nobody has said, and then it hooks all. */
+    private static function hookOption(): ?int
+    {
+        $option = (Coroutine::getOptions() ?? [])['hook_flags'] ?? null;
+
+        return is_int($option) ? $option : null;
+    }
+
+    /**
+     * No hooks outside a coroutine, and the option as it was found. getHookFlags() tells of the option and not of what is
+     * hooked: run() leaves all of them in it, and by that a manager of a later test would take itself for a worker's.
+     */
+    private static function unhook(?int $option): void
+    {
+        Runtime::enableCoroutine(0);
+        Coroutine::set(['hook_flags' => $option]);
     }
 }

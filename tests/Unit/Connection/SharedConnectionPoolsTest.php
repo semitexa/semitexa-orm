@@ -13,7 +13,6 @@ use Semitexa\Orm\Adapter\SingleConnectionPool;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Tests\Support\RunsAsAWorker;
-use Swoole\Coroutine;
 use Swoole\Runtime;
 
 /**
@@ -157,12 +156,30 @@ final class SharedConnectionPoolsTest extends TestCase
         });
     }
 
+    /** What a test run as a worker leaves behind: twice, since the first restoring is what the second one finds. */
+    #[Test]
+    public function a_test_run_as_a_worker_leaves_no_hooks(): void
+    {
+        $option = self::hookOption();
+        self::unhook(null);
+        try {
+            foreach (['first', 'second'] as $time) {
+                $this->inAWorker(static fn () => self::assertNotSame(0, Runtime::getHookFlags()));
+
+                self::assertSame(0, Runtime::getHookFlags(), $time);
+                self::assertSame(0, proc_close(proc_open(['true'], [], $pipes) ?: self::fail('nothing started')), $time);
+            }
+        } finally {
+            self::unhook($option);
+        }
+    }
+
     /** There a connection is one session of one manager: shared, a transaction of one would take in what another writes. */
     #[Test]
     public function outside_a_worker_every_manager_has_its_own_connection(): void
     {
-        $hooks = Runtime::getHookFlags(); // a Coroutine\run() before leaves them on
-        Runtime::enableCoroutine(0);
+        $option = self::hookOption();
+        self::unhook(null);
         try {
             [$first, $second] = [$this->manager(), $this->manager()];
 
@@ -175,8 +192,7 @@ final class SharedConnectionPoolsTest extends TestCase
             $first->shutdown();
             self::assertNull($connection->getValue($pool), 'closed: nobody else uses it');
         } finally {
-            Runtime::enableCoroutine($hooks);
-            Coroutine::set(['hook_flags' => $hooks ?: SWOOLE_HOOK_ALL]); // an explicit 0 would hold for every later run()
+            self::unhook($option);
         }
     }
 
