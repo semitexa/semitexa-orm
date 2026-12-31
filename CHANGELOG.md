@@ -5,7 +5,7 @@ Changes to `semitexa/orm` that a consuming application can notice. Sections are
 next release tag. This file is machine-read by `update:changelog` and the OS
 "What's new" surface — keep entries short and operator-facing.
 
-## Unreleased
+## 2026.12.31.2212 — 2026-12-31
 
 ### Changed
 - `DB_POOL_SIZE` is what a worker holds for a database (85-98 connections of four workers became 40).
