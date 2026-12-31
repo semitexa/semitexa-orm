@@ -444,13 +444,19 @@ final class ConnectionPoolTest extends TestCase
             $pool->pop(); // the only slot, never returned
 
             // A short explicit timeout keeps the test fast; the default takes
-            // this same path, just later.
-            try {
-                $pool->pop(0.05);
-                self::fail('Expected the exhausted pool to raise.');
-            } catch (\RuntimeException $e) {
-                self::assertStringContainsString('timeout', $e->getMessage());
-            }
+            // this same path, just later. Another coroutine asks: who holds a
+            // connection already gets one above the size and does not wait.
+            $said = new Coroutine\Channel(1);
+            Coroutine::create(static function () use ($pool, $said): void {
+                try {
+                    $pool->pop(0.05);
+                    $said->push('a connection');
+                } catch (\RuntimeException $e) {
+                    $said->push($e->getMessage());
+                }
+            });
+            self::assertSame('Failed to obtain database connection from pool (timeout).', $said->pop(2.0));
+            self::assertSame(0, $pool->getStats()['above_size']);
         });
     }
 
